@@ -1344,6 +1344,59 @@ row15_interlace(void)
           (first < 0) ? -1 : (pal_index(screen.line[first][0]) | (pal_index(screen.line[first][1]) << 8)));
 }
 
+/* One line of up to 8 pixels of the given byte size from VRAM 0, through
+   pixel size latch pix_size and Bt473 command cmd. The pixels are stored
+   low byte first, as the host writes them. */
+static void
+render_pixels(uint8_t pix_size, uint8_t cmd, int bytes, const uint32_t *pix, int n)
+{
+    svga_t         *svga = &gb->vga.svga;
+    tms34010_line_t line = { 0 };
+
+    tms34010_io_write(gb->gsp, TMS34010_VEBLNK, 0x21, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VSBLNK, 0x201, 0xffff);
+    gb1024_set_pixel_size(gb, pix_size);
+    gb1024_set_clock(gb, 0x09);
+    bt473_ramdac_out(0x3c6, 1, cmd, gb->ramdac, svga);
+    gb1024_set_clock(gb, 0x01);
+    for (int i = 0; i < n; i++) {
+        for (int b = 0; b < bytes; b++)
+            gb->vram[bytes * i + b] = pix[i] >> (8 * b);
+    }
+
+    line.vcount  = 0x21;
+    line.enabled = 1;
+    line.heblnk  = 0x10;
+    line.hsblnk  = 0x12;
+    gb1024_render_line(gb, &line);
+}
+
+/* Row 16: 32 bpp byte order. The 512x480x32 colors of the Hercules TEST
+   program through command 17h (24-bit true color, bypass). */
+static void
+row16_32bpp(void)
+{
+    static const struct {
+        uint32_t    pix;
+        uint32_t    rgb;
+        const char *name;
+    } t[6] = {
+        { 0x0000ff00, makecol32(0xff, 0x00, 0x00), "red" },
+        { 0x000000ff, makecol32(0x00, 0xff, 0x00), "green" },
+        { 0x00ff0000, makecol32(0x00, 0x00, 0xff), "blue" },
+        { 0x00ffff00, makecol32(0xff, 0x00, 0xff), "magenta" },
+        { 0x00ff00ff, makecol32(0x00, 0xff, 0xff), "cyan" },
+        { 0x00ffffff, makecol32(0xff, 0xff, 0xff), "white" }
+    };
+    uint32_t pix[6];
+
+    for (int i = 0; i < 6; i++)
+        pix[i] = t[i].pix;
+    render_pixels(0x0d, 0x17, 4, pix, 6);
+    for (int i = 0; i < 6; i++)
+        CHECK(screen.line[0][i] == t[i].rgb, "%08X -> %s (%08X)", t[i].pix, t[i].name, screen.line[0][i]);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1391,6 +1444,7 @@ main(int argc, char **argv)
 
         printf("Hercules GB1024 model, display\n");
         row("15. interlaced field order", row15_interlace);
+        row("16. 32 bpp byte order", row16_32bpp);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);

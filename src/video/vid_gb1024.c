@@ -690,9 +690,11 @@ gb1024_render_line(gb1024_t *gb, const tms34010_line_t *line)
                 p[x] = gb1024_dac_pixel(svga, cmd, d[1], d[0], 0);
                 break;
             default:
-                /* Which byte of a 32-bit pixel drives which DAC input is
-                   not known; this takes the PC's little-endian xRGB. */
-                p[x] = gb1024_dac_pixel(svga, cmd, d[2], d[1], d[0]);
+                /* The low word drives R7-R0 and G7-G0 as in 16 bpp, the
+                   next byte drives B7-B0. Modeled on the color table of
+                   the Hercules TEST program, where byte 3 is never part
+                   of a color. */
+                p[x] = gb1024_dac_pixel(svga, cmd, d[1], d[0], d[2]);
                 break;
         }
     }
