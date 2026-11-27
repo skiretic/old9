@@ -652,9 +652,13 @@ gb1024_render_line(gb1024_t *gb, const tms34010_line_t *line)
         gb->first_line = 0;
     }
 
+    /* In interlaced mode the odd field starts at DPYSTRT and holds the top
+       line of the frame; before an even field the GSP steps the row
+       address by half of DUDATE, so the even field holds the line below
+       each odd one (UG p. 9-12 / PDF 203, p. 6-20 / PDF 113). */
     y = line->vcount - io[TMS34010_VEBLNK];
     if (line->interlaced)
-        y = (y << 1) + line->field;
+        y = (y << 1) + !line->field;
     if ((y < 0) || (y >= height))
         return;
     p = buffer32->line[y];

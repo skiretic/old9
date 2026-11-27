@@ -21,7 +21,8 @@
  *          against the stock IBM VGA instead; they are expected to fail.
  *
  *          Rows 1-10 run the card as configured by default, with no
- *          memory option; rows 11-14 run it with the 2 MB DRAM option.
+ *          memory option; rows 11-14 run it with the 2 MB DRAM option;
+ *          rows from 15 on run it again with no memory option.
  *
  * Authors: skiretic
  *
@@ -1253,6 +1254,96 @@ row14_dram_close(void)
     CHECK(left == 0, "%d enabled timer(s) left in the freed tms34010_t", left);
 }
 
+/* Palette entry i of rows 15 and 17: a color no other index has. */
+static uint32_t
+pal_rgb(int i)
+{
+    return makecol32(i, i ^ 0x5a, 0x33);
+}
+
+static int
+pal_index(uint32_t c)
+{
+    for (int i = 0; i < 256; i++) {
+        if (pal_rgb(i) == c)
+            return i;
+    }
+    return -1;
+}
+
+/* Bt473 command 5B (8-bit pseudo color on G), read mask FFh and the
+   palette of pal_rgb. */
+static void
+load_pal_rgb(void)
+{
+    svga_t *svga = &gb->vga.svga;
+
+    gb1024_set_clock(gb, 0x0c);
+    bt473_ramdac_out(0x3c6, 1, 0x5b, gb->ramdac, svga);
+    gb1024_set_clock(gb, 0x04);
+    bt473_ramdac_out(0x3c6, 0, 0xff, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c8, 0, 0x00, gb->ramdac, svga);
+    for (int i = 0; i < 256; i++) {
+        bt473_ramdac_out(0x3c9, 0, i, gb->ramdac, svga);
+        bt473_ramdac_out(0x3c9, 0, i ^ 0x5a, gb->ramdac, svga);
+        bt473_ramdac_out(0x3c9, 0, 0x33, gb->ramdac, svga);
+    }
+}
+
+/* Row 15: interlaced field order. The Hercules 1024x768 interlaced mode
+   (INTER_N: 44.9 MHz, DPYCTL B040h, DPYSTRT FFFCh, 1024-byte pitch) with
+   VRAM line n holding n in its first two pixels; once a whole frame has
+   been drawn, screen row y must show VRAM line y. */
+static void
+row15_interlace(void)
+{
+    tms34010_line_t line;
+    int             bad   = 0;
+    int             first = -1;
+
+    load_pal_rgb();
+    gb1024_set_pixel_size(gb, 0x03);
+    for (int n = 0; n < 768; n++) {
+        gb->vram[n * 1024]     = n & 0xff;
+        gb->vram[n * 1024 + 1] = n >> 8;
+    }
+    tms34010_io_write(gb->gsp, TMS34010_HESYNC, 0x0015, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_HEBLNK, 0x001c, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_HSBLNK, 0x009c, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_HTOTAL, 0x009d, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VESYNC, 0x0003, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VEBLNK, 0x0016, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VSBLNK, 0x0196, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VTOTAL, 0x0198, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_DPYSTRT, 0xfffc, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_DPYCTL, 0xb040, 0xffff);
+    gb->gsp->ioregs[TMS34010_VCOUNT] = 0;
+
+    /* The first frame starts from the reset DPYADR and is not scored. */
+    for (int l = 0; l < 2 * 0x199; l++) {
+        tms34010_video_line(gb->gsp, &line);
+        gb1024_render_line(gb, &line);
+    }
+    for (int y = 0; y < 768; y++)
+        screen.line[y][0] = screen.line[y][1] = 0xdeadbeef;
+    for (int l = 0; l < 4 * 0x199; l++) {
+        tms34010_video_line(gb->gsp, &line);
+        gb1024_render_line(gb, &line);
+    }
+
+    for (int y = 0; y < 768; y++) {
+        int n = pal_index(screen.line[y][0]) | (pal_index(screen.line[y][1]) << 8);
+
+        if (n != y) {
+            bad++;
+            if (first < 0)
+                first = y;
+        }
+    }
+    CHECK(bad == 0, "%d of 768 rows show another VRAM line (first: row %d shows line %d)", bad, first,
+          (first < 0) ? -1 : (pal_index(screen.line[first][0]) | (pal_index(screen.line[first][1]) << 8)));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1297,6 +1388,9 @@ main(int argc, char **argv)
         row("13. upper DRAM is not VRAM", row13_dram_not_vram);
         row("14. close frees the DRAM", row14_dram_close);
         cfg_memory = 0;
+
+        printf("Hercules GB1024 model, display\n");
+        row("15. interlaced field order", row15_interlace);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);
