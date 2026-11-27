@@ -88,6 +88,11 @@ bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
             break;
 
         case 0x05: /* overlay registers; ADDR4-7 are ignored here */
+            /* The overlay registers are 8 bits wide. In 6-bit mode D5-D0
+               are the 6 MSBs and the 2 LSBs are zero (BT p. 4-47 / PDF 3),
+               so the registers are kept as the DAC sees them. */
+            if (svga->ramdac_type != RAMDAC_8BIT)
+                val = (val & 0x3f) << 2;
             switch (svga->dac_pos) {
                 case 0:
                     svga->dac_r = val;
@@ -172,7 +177,7 @@ bt473_ramdac_in(uint16_t addr, int rs2, void *priv, svga_t *svga)
                     break;
             }
             if (svga->ramdac_type != RAMDAC_8BIT)
-                temp &= 0x3f;
+                temp >>= 2;
             break;
 
         case 0x06:
@@ -192,6 +197,17 @@ bt473_ramdac_get_command(void *priv)
     const bt473_ramdac_t *ramdac = (bt473_ramdac_t *) priv;
 
     return ramdac->command;
+}
+
+/* Overlay color 1-15 as it reaches the DACs, for the board's renderer.
+   OL3-OL0 = 0 selects no overlay, so index 0 is not a color. */
+uint32_t
+bt473_ramdac_get_overlay(void *priv, int index)
+{
+    const bt473_ramdac_t *ramdac = (bt473_ramdac_t *) priv;
+
+    index &= 0x0f;
+    return makecol32(ramdac->overlay[index].r, ramdac->overlay[index].g, ramdac->overlay[index].b);
 }
 
 static void *

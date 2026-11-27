@@ -479,9 +479,10 @@ extern void    att498_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv
 extern uint8_t att498_ramdac_in(uint16_t addr, int rs2, void *priv, svga_t *svga);
 extern float   av9194_getclock(int clock, void *priv);
 
-extern void    bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga);
-extern uint8_t bt473_ramdac_in(uint16_t addr, int rs2, void *priv, svga_t *svga);
-extern uint8_t bt473_ramdac_get_command(void *priv);
+extern void     bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga);
+extern uint8_t  bt473_ramdac_in(uint16_t addr, int rs2, void *priv, svga_t *svga);
+extern uint8_t  bt473_ramdac_get_command(void *priv);
+extern uint32_t bt473_ramdac_get_overlay(void *priv, int index);
 
 extern void    bt481_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga);
 extern uint8_t bt481_ramdac_in(uint16_t addr, int rs2, void *priv, svga_t *svga);

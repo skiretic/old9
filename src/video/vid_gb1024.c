@@ -528,11 +528,12 @@ gb1024_set_pixel_size(gb1024_t *gb, uint8_t val)
     }
 }
 
-/* One pixel through the Bt473, from what the board puts on its R7-R0,
-   G7-G0 and B7-B0 inputs. S1-S0 come from CR3-CR2 and the overlay inputs
-   are held at 0, which leaves the modes of BT Table 3, p. 4-48 / PDF 4.
-   8-bit true colour is rrrgggbb and 15-bit is 0rrrrrgg gggbbbbb on R and
-   G, each with the low DAC bits zero (BT p. 4-49 / PDF 5). */
+/* One pixel through the Bt473 with OL3-OL0 at 0, from what the board puts
+   on its R7-R0, G7-G0 and B7-B0 inputs. S1-S0 come from CR3-CR2, which
+   selects among the modes of BT Table 3, p. 4-48 / PDF 4. 8-bit true
+   color is rrrgggbb and 15-bit is 0rrrrrgg gggbbbbb on R and G, each with
+   the low DAC bits zero (BT p. 4-49 / PDF 5). The overlay is handled by
+   the caller. */
 static uint32_t
 gb1024_dac_pixel(const svga_t *svga, uint8_t cmd, uint8_t r, uint8_t g, uint8_t b)
 {
@@ -613,6 +614,8 @@ gb1024_render_line(gb1024_t *gb, const tms34010_line_t *line)
     int             width;
     int             height;
     int             y;
+    int             ol;
+    int             ol_src;
     uint8_t         d[4];
 
     switch (gb->pix_latch & 3) {
@@ -668,9 +671,26 @@ gb1024_render_line(gb1024_t *gb, const tms34010_line_t *line)
         return;
     }
 
+    /* The Bt473 puts command bits CR3-CR0 out on pins (BT p. 4-53 /
+       PDF 9), and the board uses CR1-CR0 to pick what drives OL3-OL0.
+       11 is overlay off. 00 is 32 bpp pixel bits 31-28, which the
+       Hercules TEST program's overlay screen settles. 10 is 16 bpp pixel
+       bit 15; which OL input that bit reaches
+       is modeled, not known: it is taken to ride the same serial data line
+       as 32 bpp bit 31, which feeds OL3, so it selects overlay color 8.
+       No Hercules software writes any other combination; it is modeled
+       as overlay off. */
+    ol_src = 0;
+    if (((cmd & 0x03) == 0x00) && (fetch == 4))
+        ol_src = 4;
+    else if (((cmd & 0x03) == 0x02) && (fetch == 2))
+        ol_src = 2;
+
     if (cmd != gb->logged_command) {
         gb->logged_command = cmd;
         gb1024_log("GB1024: Bt473 command %02X, pixel size %02X\n", cmd, gb->pix_latch);
+        if (((cmd & 0x03) != 0x03) && !ol_src)
+            gb1024_log("GB1024: overlay select %i with %i-bit pixels not modeled, overlay off\n", cmd & 0x03, fetch * 8);
     }
 
     bitaddr = ((uint32_t) line->rowaddr << 12) | (((uint32_t) line->coladdr << 4) & 0x7ff0);
@@ -680,6 +700,18 @@ gb1024_render_line(gb1024_t *gb, const tms34010_line_t *line)
         for (int i = 0; i < fetch; i++) {
             d[i] = driven ? gb->vram[off & (GB1024_VRAM_SIZE - 1)] : 0xff;
             off++;
+        }
+        /* A nonzero OL3-OL0 selects an overlay color whatever the color
+           mode (BT p. 4-49 / PDF 5). */
+        if (ol_src == 4)
+            ol = d[3] >> 4;
+        else if (ol_src == 2)
+            ol = (d[1] & 0x80) ? 0x08 : 0x00;
+        else
+            ol = 0;
+        if (ol) {
+            p[x] = bt473_ramdac_get_overlay(gb->ramdac, ol);
+            continue;
         }
         switch (fetch) {
             case 1:

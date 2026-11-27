@@ -757,7 +757,7 @@ row5_bt473(void)
     dac_gsp_w(1, 0x02);
     dac_gsp_w(1, 0x03);
     CHECK(dac_gsp_r(0) == 0x14, "overlay write steps the shared address");
-    CHECK((((bt473_ramdac_t *) gb->ramdac)->overlay[3].r == 1) && (((bt473_ramdac_t *) gb->ramdac)->overlay[3].b == 3), "overlay 13h lands in overlay 3");
+    CHECK((((bt473_ramdac_t *) gb->ramdac)->overlay[3].r == 0x04) && (((bt473_ramdac_t *) gb->ramdac)->overlay[3].b == 0x0c), "overlay 13h lands in overlay 3, 6-bit data in the MSBs");
     dac_gsp_w(3, 0x23);
     r = dac_gsp_r(1);
     g = dac_gsp_r(1);
@@ -1397,6 +1397,85 @@ row16_32bpp(void)
         CHECK(screen.line[0][i] == t[i].rgb, "%08X -> %s (%08X)", t[i].pix, t[i].name, screen.line[0][i]);
 }
 
+/* Row 17: Bt473 overlay. The overlay colors are loaded as the Hercules
+   TEST program loads them: command 4Bh (6-bit), RS2 set, overlay n =
+   gray 4 * n. */
+static void
+row17_overlay(void)
+{
+    svga_t  *svga = &gb->vga.svga;
+    uint32_t pix[4];
+    uint8_t  r;
+    uint8_t  g;
+    uint8_t  b;
+
+    gb1024_set_clock(gb, 0x09);
+    bt473_ramdac_out(0x3c6, 1, 0x4b, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c8, 1, 0x01, gb->ramdac, svga);
+    for (int n = 1; n < 16; n++) {
+        bt473_ramdac_out(0x3c9, 1, 4 * n, gb->ramdac, svga);
+        bt473_ramdac_out(0x3c9, 1, 4 * n, gb->ramdac, svga);
+        bt473_ramdac_out(0x3c9, 1, 4 * n, gb->ramdac, svga);
+    }
+
+    /* T9: 6-bit reads return the value written, 8-bit reads the 8 bits
+       the DAC sees. */
+    bt473_ramdac_out(0x3c7, 1, 0x03, gb->ramdac, svga);
+    r = bt473_ramdac_in(0x3c9, 1, gb->ramdac, svga);
+    g = bt473_ramdac_in(0x3c9, 1, gb->ramdac, svga);
+    b = bt473_ramdac_in(0x3c9, 1, gb->ramdac, svga);
+    CHECK((r == 0x0c) && (g == 0x0c) && (b == 0x0c), "T9: overlay 3 reads 0C in 6-bit mode (%02X %02X %02X)", r, g, b);
+    bt473_ramdac_out(0x3c6, 1, 0x5b, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c7, 1, 0x03, gb->ramdac, svga);
+    r = bt473_ramdac_in(0x3c9, 1, gb->ramdac, svga);
+    CHECK(r == 0x30, "T9: overlay 3 reads 30 in 8-bit mode (%02X)", r);
+    gb1024_set_clock(gb, 0x01);
+
+    /* T1: 8-bit true color, overlay off. */
+    pix[0] = 0xff;
+    pix[1] = 0xe0;
+    pix[2] = 0x1c;
+    pix[3] = 0x03;
+    render_pixels(0x0f, 0x5f, 1, pix, 4);
+    CHECK(screen.line[0][0] == makecol32(0xe0, 0xe0, 0xc0), "T1: 5F, FF -> (E0,E0,C0) (%08X)", screen.line[0][0]);
+    CHECK(screen.line[0][1] == makecol32(0xe0, 0x00, 0x00), "T1: 5F, E0 -> red (%08X)", screen.line[0][1]);
+    CHECK(screen.line[0][2] == makecol32(0x00, 0xe0, 0x00), "T1: 5F, 1C -> green (%08X)", screen.line[0][2]);
+    CHECK(screen.line[0][3] == makecol32(0x00, 0x00, 0xc0), "T1: 5F, 03 -> blue (%08X)", screen.line[0][3]);
+
+    /* T2: pseudo color, overlay off. */
+    load_pal_rgb();
+    pix[0] = 0x9c;
+    pix[1] = 0x01;
+    render_pixels(0x0f, 0x5b, 1, pix, 2);
+    CHECK(screen.line[0][0] == pal_rgb(0x9c), "T2: 5B, pixel 9C -> palette 9C (%08X)", screen.line[0][0]);
+    CHECK(screen.line[0][1] == pal_rgb(0x01), "T2: 5B, pixel 01 -> palette 01 (%08X)", screen.line[0][1]);
+
+    /* T3-T5: 32 bpp, bits 31-28 drive OL3-OL0 under CR1-CR0 = 00 only. */
+    pix[0] = 0x30ff0000;
+    pix[1] = 0x00ff0000;
+    pix[2] = 0xf0ff0000;
+    render_pixels(0x0d, 0x14, 4, pix, 3);
+    CHECK(screen.line[0][0] == makecol32(0x30, 0x30, 0x30), "T3: 14, 30FF0000 -> overlay 3 (%08X)", screen.line[0][0]);
+    CHECK(screen.line[0][1] == makecol32(0x00, 0x00, 0xff), "T4: 14, 00FF0000 -> blue (%08X)", screen.line[0][1]);
+    CHECK(screen.line[0][2] == makecol32(0xf0, 0xf0, 0xf0), "T3: 14, F0FF0000 -> overlay 15 (%08X)", screen.line[0][2]);
+    render_pixels(0x0d, 0x17, 4, pix, 3);
+    CHECK(screen.line[0][0] == makecol32(0x00, 0x00, 0xff), "T5: 17, 30FF0000 -> blue (%08X)", screen.line[0][0]);
+    CHECK(screen.line[0][2] == makecol32(0x00, 0x00, 0xff), "T5: 17, F0FF0000 -> blue (%08X)", screen.line[0][2]);
+
+    /* T6-T8: 16 bpp, bit 15 drives OL3 under CR1-CR0 = 10 only. */
+    pix[0] = 0x801f;
+    pix[1] = 0x7fff;
+    pix[2] = 0x001f;
+    render_pixels(0x0e, 0xce, 2, pix, 3);
+    CHECK(screen.line[0][0] == makecol32(0x80, 0x80, 0x80), "T6: CE, 801F -> overlay 8 (%08X)", screen.line[0][0]);
+    CHECK(screen.line[0][1] == makecol32(0xf8, 0xf8, 0xf8), "T7: CE, 7FFF -> white (%08X)", screen.line[0][1]);
+    CHECK(screen.line[0][2] == makecol32(0x00, 0x00, 0xf8), "T7: CE, 001F -> blue (%08X)", screen.line[0][2]);
+    render_pixels(0x0e, 0xcf, 2, pix, 3);
+    CHECK(screen.line[0][0] == makecol32(0x00, 0x00, 0xf8), "T8: CF, 801F -> blue (%08X)", screen.line[0][0]);
+    render_pixels(0x0e, 0xdf, 2, pix, 3);
+    CHECK(screen.line[0][0] == makecol32(0x00, 0x00, 0xf8), "T8: DF, 801F -> blue (%08X)", screen.line[0][0]);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1445,6 +1524,7 @@ main(int argc, char **argv)
         printf("Hercules GB1024 model, display\n");
         row("15. interlaced field order", row15_interlace);
         row("16. 32 bpp byte order", row16_32bpp);
+        row("17. Bt473 overlay", row17_overlay);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);
