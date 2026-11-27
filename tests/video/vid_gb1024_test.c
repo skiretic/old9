@@ -20,6 +20,9 @@
  *          With --plain-vga, the 46E8h/102h and shared-VRAM rows run
  *          against the stock IBM VGA instead; they are expected to fail.
  *
+ *          Rows 1-10 run the card as configured by default, with no
+ *          memory option; rows 11-14 run it with the 2 MB DRAM option.
+ *
  * Authors: skiretic
  *
  *          Copyright 2026 skiretic.
@@ -29,7 +32,34 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Every free() the board makes is recorded, so a test can tell that close
+   released the board's arrays. */
+#define MAX_FREES 64
+
+static void *freed[MAX_FREES];
+static int   n_freed;
+
+static void
+tracked_free(void *p)
+{
+    if (p && (n_freed < MAX_FREES))
+        freed[n_freed++] = p;
+    free(p);
+}
+
+static int
+was_freed(const void *p)
+{
+    for (int i = 0; i < n_freed; i++) {
+        if (freed[i] == p)
+            return 1;
+    }
+    return 0;
+}
+
+#define free(p) tracked_free(p)
 #include "../../src/video/vid_gb1024.c"
+#undef free
 #include "../../src/video/ramdac/vid_ramdac_bt473.c"
 
 /* ------------------------------------------------------------------------
@@ -136,6 +166,18 @@ const char *machine_get_internal_name(void) { return "test"; }
 int rom_present(const char *fn) { (void) fn; return 1; }
 
 void *device_add(const device_t *dev) { return dev->init(dev); }
+
+/* The card's "memory" setting: 0 = plain GB1024, 2 = the 2 MB DRAM
+   option. */
+static int cfg_memory;
+
+int
+device_get_config_int(const char *name)
+{
+    if (!strcmp(name, "memory"))
+        return cfg_memory;
+    abort();
+}
 
 int
 rom_init(rom_t *rom, const char *fn, uint32_t address, int size, int mask, int file_offset, uint32_t flags)
@@ -383,6 +425,13 @@ static uint8_t *
 card_vram(void)
 {
     return gb ? gb->vram : NULL;
+}
+
+/* The board's DRAM array, NULL when the option is not fitted. */
+static uint8_t *
+card_dram(void)
+{
+    return gb ? gb->dram : NULL;
 }
 
 static uint16_t
@@ -940,6 +989,270 @@ row10_close(void)
     CHECK(left == 0, "%d enabled timer(s) left in the freed tms34010_t", left);
 }
 
+static uint32_t
+vram_sum(void)
+{
+    uint32_t sum = 0;
+
+    for (int i = 0; i < GB1024_VRAM_SIZE; i++)
+        sum += gb->vram[i];
+    return sum;
+}
+
+/* Row 11: GSP address decode with the DRAM option. */
+static void
+row11_dram_decode(void)
+{
+    uint8_t *v = gb->vram;
+    uint8_t *d = card_dram();
+    uint32_t sum;
+
+    CHECK(d != NULL, "DRAM array allocated");
+    v[0] = 0x00;
+    v[1] = 0x00;
+    sum  = vram_sum();
+
+    gb1024_gsp_write(gb, 0x07000000 >> 4, 0x1234, 0xffff);
+    CHECK(d && (d[0] == 0x34) && (d[1] == 0x12), "07000000 -> DRAM 0");
+    gb1024_gsp_write(gb, 0x077ffff0 >> 4, 0x2345, 0xffff);
+    CHECK(d && (d[0xffffe] == 0x45) && (d[0xfffff] == 0x23), "077FFFF0 -> DRAM FFFFE");
+    gb1024_gsp_write(gb, 0x07800000 >> 4, 0x3456, 0xffff);
+    CHECK(d && (d[0x100000] == 0x56) && (d[0x100001] == 0x34), "07800000 -> DRAM 100000");
+    gb1024_gsp_write(gb, 0x07fffff0 >> 4, 0x4567, 0xffff);
+    CHECK(d && (d[0x1ffffe] == 0x67) && (d[0x1fffff] == 0x45), "07FFFFF0 -> DRAM 1FFFFE");
+    CHECK(vram_sum() == sum, "07xxxxxx writes leave VRAM alone");
+
+    /* Bit 27 is not on the pins. */
+    CHECK(tms34010_read_word(gb->gsp, 0x0f000000) == 0x1234, "0F000000 = 07000000");
+    CHECK(tms34010_read_word(gb->gsp, 0x07000000) == 0x1234, "07000000 reads back");
+    CHECK(tms34010_read_word(gb->gsp, 0x07800000) == 0x3456, "07800000 reads back");
+
+    /* Outside the core's VRAM window: the core hands it to the board. */
+    tms34010_write_word(gb->gsp, 0xfffffee0, 0xa080);
+    CHECK(d && (d[0x1fffdc] == 0x80) && (d[0x1fffdd] == 0xa0), "FFFFFEE0 -> DRAM 1FFFDC");
+    CHECK((v[0xfffdc] == 0x00) && (v[0xfffdd] == 0x00), "FFFFFEE0 leaves VRAM FFFDC alone");
+    CHECK(tms34010_read_word(gb->gsp, 0x07fffee0) == 0xa080, "NMI vector visible at 07FFFEE0");
+
+    gb1024_gsp_write(gb, 0x00000000 >> 4, 0x5678, 0xffff);
+    CHECK((v[0] == 0x78) && (v[1] == 0x56), "0 -> VRAM 0");
+    CHECK(d && (d[0x100000] == 0x56) && (d[0x100001] == 0x34), "VRAM 0 write leaves DRAM 100000 alone");
+    gb1024_gsp_write(gb, 0x007ffff0 >> 4, 0xbeef, 0xffff);
+    CHECK((v[0xffffe] == 0xef) && (v[0xfffff] == 0xbe), "7FFFF0 -> VRAM FFFFE");
+    CHECK(gb1024_gsp_read(gb, 0x00800000 >> 4) == 0xffff, "00800000 undriven");
+
+    gb1024_gsp_write(gb, 0x07000000 >> 4, 0xaa55, 0x00ff);
+    CHECK(d && (d[0] == 0x55) && (d[1] == 0x12), "low-byte write keeps the high byte");
+    gb1024_gsp_write(gb, 0x07000000 >> 4, 0xaa55, 0xff00);
+    CHECK(d && (d[0] == 0x55) && (d[1] == 0xaa), "high-byte write keeps the low byte");
+}
+
+/* Row 12: the memory probes with the DRAM option, replayed through the
+   host port as in row 2. */
+static void
+row12_dram_probes(void)
+{
+    uint8_t *d = card_dram();
+    int      miss;
+
+    /* STATION: 100h words 7A65h + k * 31Dh at 07000000h, read back. */
+    bus_writew(0xc7d00, 0xd800);
+    host_adr(0x07000000);
+    for (int k = 0; k < 0x100; k++)
+        bus_writew(0xc7000, 0x7a65 + k * 0x31d);
+    host_adr(0x07000000);
+    miss = 0;
+    for (int k = 0; k < 0x100; k++)
+        miss += bus_readw(0xc7000) != (uint16_t) (0x7a65 + k * 0x31d);
+    CHECK(miss == 0, "STATION probe: SIMMs present (%d mismatches)", miss);
+
+    /* TEST: REP STOSW 10 x 1234h over C000:7000-7012, REPE SCASW back. */
+    host_adr(0x07000000);
+    for (int k = 0; k < 10; k++)
+        bus_writew(0xc7000 + (k << 1), 0x1234);
+    host_adr(0x07000000);
+    miss = 0;
+    for (int k = 0; k < 10; k++)
+        miss += bus_readw(0xc7000 + (k << 1)) != 0x1234;
+    CHECK(miss == 0, "TEST probe: SIMMs present (%d mismatches)", miss);
+
+    /* TIGACD: 64 words F0F0h + 113h * n. */
+    host_adr(0x07000000);
+    for (int n = 0; n < 64; n++)
+        bus_writew(0xc7000, 0xf0f0 + n * 0x113);
+    bus_writew(0xc7d00, 0xc000);
+    bus_writew(0xc7d00, 0xd800);
+    host_adr(0x07000000);
+    miss = 0;
+    for (int n = 0; n < 64; n++)
+        miss += bus_readw(0xc7000) != (uint16_t) (0xf0f0 + n * 0x113);
+    CHECK(miss == 0, "TIGACD probe: DRAM option present (%d mismatches)", miss);
+
+    /* TIGACD restore: HSTADRL = 0 and HSTADRH = 0700h + k before each
+       word, so word k goes to 07000000h + k * 10000h. */
+    for (int k = 0; k < 64; k++) {
+        bus_writew(0xc7e00, 0x0000);
+        bus_writew(0xc7f00, 0x0700 + k);
+        bus_writew(0xc7000, 0x6000 + k);
+    }
+    miss = 0;
+    for (int k = 0; k < 64; k++)
+        miss += !d || (d[k * 0x2000] != (uint8_t) k) || (d[k * 0x2000 + 1] != 0x60);
+    CHECK(miss == 0, "TIGACD restore: 64 words at DRAM k * 2000h (%d mismatches)", miss);
+
+    /* TEST Mem5 over 2 MB: zero fill, FFFFh at the base only, then only
+       the first word reads FFFFh. */
+    host_adr(0x07000000);
+    for (uint32_t w = 0; w < (GB1024_DRAM_SIZE >> 1); w++)
+        bus_writew(0xc7000, 0x0000);
+    host_adr(0x07000000);
+    bus_writew(0xc7000, 0xffff);
+    host_adr(0x07000000);
+    CHECK(bus_readw(0xc7000) == 0xffff, "Mem5: base reads FFFF");
+    miss = 0;
+    for (uint32_t w = 1; w < (GB1024_DRAM_SIZE >> 1); w++)
+        miss += bus_readw(0xc7000) != 0x0000;
+    CHECK(miss == 0, "Mem5: %d words echo the base", miss);
+
+    /* Address test: a unique word at every word address of the 2 MB DRAM
+       and of the 1 MB VRAM; both are written before either is read. */
+    host_adr(0x07000000);
+    for (uint32_t w = 0; w < (GB1024_DRAM_SIZE >> 1); w++)
+        bus_writew(0xc7000, (w * 0x9e37) ^ (w >> 7) ^ 1);
+    host_adr(0x00000000);
+    for (uint32_t w = 0; w < (GB1024_VRAM_SIZE >> 1); w++)
+        bus_writew(0xc7000, (w * 0x9e37) ^ (w >> 7));
+    host_adr(0x07000000);
+    miss = 0;
+    for (uint32_t w = 0; w < (GB1024_DRAM_SIZE >> 1); w++)
+        miss += bus_readw(0xc7000) != (uint16_t) ((w * 0x9e37) ^ (w >> 7) ^ 1);
+    CHECK(miss == 0, "address test at 07000000, 2 MB: %d mismatches", miss);
+    host_adr(0x00000000);
+    miss = 0;
+    for (uint32_t w = 0; w < (GB1024_VRAM_SIZE >> 1); w++)
+        miss += bus_readw(0xc7000) != (uint16_t) ((w * 0x9e37) ^ (w >> 7));
+    CHECK(miss == 0, "address test at 00000000, 1 MB: %d mismatches", miss);
+}
+
+static void
+fill_words(uint32_t start, uint32_t words, uint16_t seed)
+{
+    for (uint32_t w = 0; w < words; w++)
+        gb1024_gsp_write(gb, (start >> 4) + w, (uint16_t) (w * 0x3b1d) ^ seed, 0xffff);
+}
+
+static int
+check_words(uint32_t start, uint32_t words, uint16_t seed)
+{
+    int miss = 0;
+
+    for (uint32_t w = 0; w < words; w++)
+        miss += gb1024_gsp_read(gb, (start >> 4) + w) != (uint16_t) ((uint16_t) (w * 0x3b1d) ^ seed);
+    return miss;
+}
+
+/* One 8 bpp line whose refresh address is the given bit address; returns
+   the first pixel. Palette 07h and FFh differ, the source byte is 07h. */
+static uint32_t
+render_at(uint32_t bitaddr)
+{
+    svga_t         *svga = &gb->vga.svga;
+    tms34010_line_t line = { 0 };
+
+    tms34010_io_write(gb->gsp, TMS34010_VEBLNK, 0x21, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VSBLNK, 0x201, 0xffff);
+    gb1024_set_pixel_size(gb, 0x0f);
+    gb1024_set_clock(gb, 0x0e);
+    bt473_ramdac_out(0x3c6, 1, 0x5b, gb->ramdac, svga);
+    gb1024_set_clock(gb, 0x06);
+    bt473_ramdac_out(0x3c6, 0, 0xff, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c8, 0, 0x07, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x40, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x80, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0xc0, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c8, 0, 0xff, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x11, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x22, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x33, gb->ramdac, svga);
+
+    line.vcount  = 0x21;
+    line.rowaddr = bitaddr >> 12;
+    line.coladdr = (bitaddr >> 4) & 0x7ff;
+    line.enabled = 1;
+    line.heblnk  = 0x10;
+    line.hsblnk  = 0x60;
+    screen.line[0][0] = 0xdeadbeef;
+    gb1024_render_line(gb, &line);
+    return screen.line[0][0];
+}
+
+/* Row 13: the upper 1 MB of DRAM is not VRAM. */
+static void
+row13_dram_not_vram(void)
+{
+    uint8_t *d = card_dram();
+    uint32_t vram_words = GB1024_VRAM_SIZE >> 1;
+    uint32_t pix_07     = makecol32(0x40, 0x80, 0xc0);
+    uint32_t pix_ff     = makecol32(0x11, 0x22, 0x33);
+    uint32_t pix;
+
+    fill_words(0x00000000, vram_words, 0xa5a5);
+    fill_words(0x07800000, vram_words, 0x5a5a);
+    CHECK(check_words(0x00000000, vram_words, 0xa5a5) == 0, "VRAM keeps pattern A after B at 07800000");
+    CHECK(check_words(0x07800000, vram_words, 0x5a5a) == 0, "07800000 keeps pattern B");
+
+    fill_words(0x07800000, vram_words, 0x0f0f);
+    fill_words(0x00000000, vram_words, 0xf0f0);
+    CHECK(check_words(0x07800000, vram_words, 0x0f0f) == 0, "07800000 keeps its pattern after VRAM is written");
+    CHECK(check_words(0x00000000, vram_words, 0xf0f0) == 0, "VRAM keeps its pattern");
+
+    /* Plain DRAM has no serial port: a refresh address there reads the
+       undriven bus. */
+    gb->vram[0] = 0x07;
+    if (d)
+        d[0x100000] = 0x07;
+    pix = render_at(0x07800000);
+    CHECK(pix == pix_ff, "option 2: refresh at 07800000 reads FFh (%08X)", pix);
+    pix = render_at(0x00000000);
+    CHECK(pix == pix_07, "option 2: refresh at 0 reads VRAM (%08X)", pix);
+
+    /* The same line on the plain board reads the VRAM copy. */
+    cfg_memory = 0;
+    card_reset();
+    gb->vram[0] = 0x07;
+    pix = render_at(0x07800000);
+    CHECK(pix == pix_07, "option 0: refresh at 07800000 reads VRAM 0 (%08X)", pix);
+    cfg_memory = 2;
+}
+
+/* Row 14: close with the DRAM option frees both arrays and leaves no
+   enabled timer inside the freed tms34010_t. */
+static void
+row14_dram_close(void)
+{
+    uintptr_t lo   = (uintptr_t) gb->gsp;
+    uintptr_t hi   = lo + sizeof(tms34010_t);
+    uint8_t  *vram = gb->vram;
+    uint8_t  *dram = card_dram();
+    int       left = 0;
+
+    CHECK(dram != NULL, "DRAM array allocated");
+    gb1024_gsp_write(gb, 0x060000c0 >> 4, 0x0005, 0xffff);
+    CHECK(timer_is_enabled(&gb->line_timer), "line timer running before close");
+    n_freed = 0;
+    gb1024_device.close(card);
+    card = NULL;
+    gb   = NULL;
+    CHECK(was_freed(vram), "VRAM array freed");
+    CHECK(dram && was_freed(dram), "DRAM array freed");
+    for (int i = 0; i < MAX_TIMERS; i++) {
+        uintptr_t t = (uintptr_t) live_timers[i];
+
+        if (t && (t >= lo) && (t < hi))
+            left++;
+    }
+    CHECK(left == 0, "%d enabled timer(s) left in the freed tms34010_t", left);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -976,6 +1289,14 @@ main(int argc, char **argv)
         row("8. line renderer", row8_render);
         row("9. GSP stops VCLK in the line callback", row9_gsp_stops_vclk);
         row("10. close stops the card's timers", row10_close);
+
+        cfg_memory = 2;
+        printf("Hercules GB1024 model, 2 MB DRAM option\n");
+        row("11. GSP address decode, DRAM option", row11_dram_decode);
+        row("12. memory probes, DRAM option", row12_dram_probes);
+        row("13. upper DRAM is not VRAM", row13_dram_not_vram);
+        row("14. close frees the DRAM", row14_dram_close);
+        cfg_memory = 0;
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);

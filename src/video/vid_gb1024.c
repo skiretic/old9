@@ -17,7 +17,9 @@
  *          "UG p. <printed> / PDF <page>"); Intel 82706 Video Graphics
  *          Array data sheet, 240194-002 (cited as "I706 p. <printed> /
  *          PDF <page>"); Brooktree Bt473 data sheet, L473001 Rev. I
- *          (cited as "BT p. <printed> / PDF <page>").
+ *          (cited as "BT p. <printed> / PDF <page>"); Toshiba 1M DRAM /
+ *          1M VRAM data book, 1991, THM81000AS/AL data sheet (cited as
+ *          "THM p. <printed> / PDF <page>").
  *
  * Authors: skiretic
  *
@@ -47,6 +49,7 @@
 #define GB1024_ROM       "roms/video/hercules/gb1024/gb1024_151s.bin"
 
 #define GB1024_VRAM_SIZE (1 << 20)
+#define GB1024_DRAM_SIZE (2 << 20)
 /* The 82706's 256 KB sit in the top quarter of the VRAM. The Hercules
    software expects VGA use to overwrite GSP memory from bit address
    00600000h up, which is VRAM byte C0000h. */
@@ -62,6 +65,7 @@ typedef struct gb1024_t {
     rom_t         bios_rom;
 
     uint8_t      *vram;
+    uint8_t      *dram;
     tms34010_t   *gsp;
     void         *ramdac;
 
@@ -333,14 +337,23 @@ gb1024_fast_writew(uint32_t addr, uint16_t val, void *priv)
 
 /* The TMS34010 drives logical address bits 4-29 on its pins, bits 27-29
    only during the column address (UG p. 6-18 / PDF 111, Fig. 6-3), so the
-   board sees bits 4-26 at most. The VRAM answers at 00000000h-007FFFFFh
-   and again at 07800000h-07FFFFFFh: the Hercules software tests the upper
-   copy as "shadow" program memory, and its vectors and pointer at
-   FFFFxxxxh land there. Nothing answers at 07000000h-077FFFFFh, where the
-   GB1024+2 has its memory option; the software probes it and must see no
-   memory. Returns 1 with the VRAM byte offset when the address is VRAM. */
+   board sees bits 4-26 at most. The VRAM answers at 00000000h-007FFFFFh.
+
+   On the plain GB1024 the VRAM answers again at 07800000h-07FFFFFFh: the
+   Hercules software tests that copy as "shadow" program memory, and its
+   vectors and pointer at FFFFxxxxh land there. Nothing answers at
+   07000000h-077FFFFFh; the software probes it and must see no memory.
+
+   The memory option (OM p. 18) replaces the board's memory mapper chips
+   and adds two 1M x 8 SIMMs, 2 MB of plain DRAM. The Hercules software
+   tests it as one block at 07000000h-07FFFFFFh. The VRAM copy is gone, so
+   the vectors and pointer land at the top of the DRAM. The SIMMs have no
+   serial port (THM p. 8-53 / PDF 596, pin names), so the screen refresh
+   can only read VRAM.
+
+   Returns 1 with the VRAM byte offset when the address is VRAM. */
 static int
-gb1024_vram_offset(uint32_t bitaddr, uint32_t *off)
+gb1024_vram_offset(const gb1024_t *gb, uint32_t bitaddr, uint32_t *off)
 {
     uint32_t a = bitaddr & 0x07fffff0;
 
@@ -348,8 +361,22 @@ gb1024_vram_offset(uint32_t bitaddr, uint32_t *off)
         *off = a >> 3;
         return 1;
     }
-    if (a >= 0x07800000) {
+    if (!gb->dram && (a >= 0x07800000)) {
         *off = (a - 0x07800000) >> 3;
+        return 1;
+    }
+    return 0;
+}
+
+/* Returns 1 with the DRAM byte offset when the memory option is fitted
+   and the address is in it. */
+static int
+gb1024_dram_offset(const gb1024_t *gb, uint32_t bitaddr, uint32_t *off)
+{
+    uint32_t a = bitaddr & 0x07fffff0;
+
+    if (gb->dram && (a >= 0x07000000)) {
+        *off = (a - 0x07000000) >> 3;
         return 1;
     }
     return 0;
@@ -370,7 +397,9 @@ gb1024_gsp_read(void *priv, uint32_t word_addr)
     uint32_t  a  = (word_addr << 4) & 0x07fffff0;
     uint32_t  off;
 
-    if (gb1024_vram_offset(a, &off))
+    if (gb1024_dram_offset(gb, a, &off))
+        return gb->dram[off] | (gb->dram[off + 1] << 8);
+    if (gb1024_vram_offset(gb, a, &off))
         return gb->vram[off] | (gb->vram[off + 1] << 8);
 
     /* Registers narrower than 16 bits leave the undriven data lines high. */
@@ -401,7 +430,14 @@ gb1024_gsp_write(void *priv, uint32_t word_addr, uint16_t data, uint16_t mask)
     uint32_t  a  = (word_addr << 4) & 0x07fffff0;
     uint32_t  off;
 
-    if (gb1024_vram_offset(a, &off)) {
+    if (gb1024_dram_offset(gb, a, &off)) {
+        if (mask & 0x00ff)
+            gb->dram[off] = data & 0xff;
+        if (mask & 0xff00)
+            gb->dram[off + 1] = data >> 8;
+        return;
+    }
+    if (gb1024_vram_offset(gb, a, &off)) {
         if (mask & 0x00ff)
             gb->vram[off] = data & 0xff;
         if (mask & 0xff00)
@@ -634,7 +670,7 @@ gb1024_render_line(gb1024_t *gb, const tms34010_line_t *line)
     }
 
     bitaddr = ((uint32_t) line->rowaddr << 12) | (((uint32_t) line->coladdr << 4) & 0x7ff0);
-    driven  = gb1024_vram_offset(bitaddr, &off);
+    driven  = gb1024_vram_offset(gb, bitaddr, &off);
 
     for (int x = 0; x < width; x++) {
         for (int i = 0; i < fetch; i++) {
@@ -719,6 +755,9 @@ gb1024_init(const device_t *info)
     free(svga->vram);
     svga->vram = gb->vram + GB1024_VGA_BASE;
 
+    if (device_get_config_int("memory"))
+        gb->dram = calloc(GB1024_DRAM_SIZE, 1);
+
     gb->ramdac   = device_add(&bt473_ramdac_device);
     svga->ramdac = gb->ramdac;
 
@@ -770,6 +809,7 @@ gb1024_close(void *priv)
     gb->vga.svga.vram = NULL;
     svga_close(&gb->vga.svga);
     free(gb->vram);
+    free(gb->dram);
     free(gb);
 }
 
@@ -790,6 +830,27 @@ gb1024_force_redraw(void *priv)
     gb->vga.svga.fullchange = changeframecount;
 }
 
+// clang-format off
+static const device_config_t gb1024_config[] = {
+    {
+        .name           = "memory",
+        .description    = "Memory option",
+        .type           = CONFIG_SELECTION,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "None (GB1024)",        .value = 0 },
+            { .description = "2 MB DRAM (GB1024+2)", .value = 2 },
+            { .description = ""                                 }
+        },
+        .bios           = { { 0 } }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+};
+// clang-format on
+
 const device_t gb1024_device = {
     .name          = "Hercules Graphics Station GB1024",
     .internal_name = "hercules_gb1024",
@@ -801,5 +862,5 @@ const device_t gb1024_device = {
     .available     = gb1024_available,
     .speed_changed = gb1024_speed_changed,
     .force_redraw  = gb1024_force_redraw,
-    .config        = NULL
+    .config        = gb1024_config
 };
