@@ -1751,6 +1751,110 @@ run_gfx_rows(void)
     chk("P", g.st & ST_P, 0);
     CHK_M(0x40000, 0x1234);
     CHK_B(2, 0x40000 + 0x10 * 0x400);
+
+    /* PIXBLT and FILL change B10-B14 (p. 5-17 / PDF 84, Table 12-7 p. 12-28 /
+       PDF 301). Their final values are not documented; COUNT left at 0 is
+       modeled. B10 starts as the pointer a caller left there. */
+    row(NULL, "FILL XY changes B10", "p. 12-28 / PDF 301");
+    code(1, 0x0fe0);
+    BREG(2)  = 0x00520007;
+    BREG(3)  = 0x100;
+    BREG(4)  = 0x10000;
+    BREG(5)  = 0x0030000c;
+    BREG(6)  = 0x00530014;
+    BREG(7)  = 0x00030010;
+    BREG(9)  = 0x77777777;
+    BREG(10) = 0x00608110;
+    io(TMS34010_CONVDP, 0x17);
+    io(TMS34010_PSIZE, 4);
+    io(TMS34010_CONTROL, 0x00c0);
+    run_to(CODE + 0x10);
+    CHK_B(10, 0);
+    row(NULL, "PIXBLT XY,XY changes B10", "p. 12-28 / PDF 301");
+    code(1, 0x0f60);
+    w16(0x200 + 0x10, 0x4321);
+    BREG(0)  = 0x00020004;
+    BREG(1)  = 0x100;
+    BREG(2)  = 0x00030000;
+    BREG(3)  = 0x100;
+    BREG(4)  = 0;
+    BREG(7)  = 0x00010004;
+    BREG(10) = 0x00608110;
+    io(TMS34010_CONVSP, 0x17);
+    io(TMS34010_CONVDP, 0x17);
+    io(TMS34010_PSIZE, 4);
+    run_to(CODE + 0x10);
+    CHK_M(0x300, 0x4321);
+    CHK_B(10, 0);
+    row(NULL, "PIXBLT L,L resumed changes B10", "p. 12-28 / PDF 301");
+    code(1, 0x0f00);
+    BREG(0)  = 0x2000;
+    BREG(1)  = 0x400;
+    BREG(2)  = 0x40000;
+    BREG(3)  = 0x400;
+    BREG(7)  = 0x00100040;
+    BREG(10) = 0x00608110;
+    io(TMS34010_PSIZE, 16);
+    w16(0x2000, 0x1234);
+    step();
+    chk("P", g.st & ST_P, ST_P);
+    CHK_B(10, 0x00608110);
+    run_to(CODE + 0x10);
+    CHK_M(0x40000, 0x1234);
+    CHK_B(10, 0);
+
+    /* A FILL, then the p. 12-105 / PDF 378 setup, which loads only the low
+       half of COUNT (MOVX B7,B10) and takes d = 2b - a from all of B10: the
+       line (20h,60h)-(24h,61h), a = 4, b = 1, comes out as a + 1 = 5 pixels.
+       B11-B13 and B0 are reloaded after the FILL, as the guest does. */
+    row(NULL, "FILL then LINE 0 setup", "p. 12-105 / PDF 378");
+    code(11, 0x0fc0,  /* FILL L           */
+         0x4e42,      /* MOVE A2,B2       */
+         0x4ee7,      /* MOVE A7,B7       */
+         0x4f6b,      /* MOVE A11,B11     */
+         0x4f8c,      /* MOVE A12,B12     */
+         0x4fad,      /* MOVE A13,B13     */
+         0x4e00,      /* MOVE A0,B0       */
+         0xecfa,      /* MOVX B7,B10      */
+         0x4550,      /* SUB  B10,B0      */
+         0x103a,      /* INC  B10         */
+         0xdf1a);     /* LINE 0           */
+    BREG(2)  = 0x40000;
+    BREG(3)  = 0x400;
+    BREG(4)  = 0;
+    BREG(5)  = 0;
+    BREG(6)  = 0x007f007f;
+    BREG(7)  = 0x00010004;
+    BREG(9)  = 0xffffffff;
+    BREG(10) = 0x00010000;
+    AREG(0)  = 2;
+    AREG(2)  = 0x00600020;
+    AREG(7)  = 0x00010004;
+    AREG(11) = 0x00010001;
+    AREG(12) = 0x00000001;
+    AREG(13) = 0xffffffff;
+    io(TMS34010_CONVDP, 0x15);
+    io(TMS34010_PSIZE, 8);
+    io(TMS34010_CONTROL, 3 << 6);
+    run_to(CODE + 0xb0);
+    CHK_M(0x40000, 0xffff);
+    CHK_B(2, 0x00610025);
+    CHK_B(10, 0);
+    {
+        static const uint8_t px[][2] = { { 0x20, 0x60 }, { 0x21, 0x60 }, { 0x22, 0x61 }, { 0x23, 0x61 }, { 0x24, 0x61 } };
+        int                  n       = 0;
+
+        for (int y = 0; y < 0x80; y++) {
+            for (int x = 0; x < 0x80; x += 2) {
+                uint16_t w = r16(y * 0x400 + x * 8);
+
+                n += ((w & 0xff) != 0) + ((w >> 8) != 0);
+            }
+        }
+        chk("pixels written", n, 5);
+        for (int i = 0; i < 5; i++)
+            chk("pixel", (r16(px[i][1] * 0x400 + (px[i][0] & ~1) * 8) >> ((px[i][0] & 1) * 8)) & 0xff, 0xff);
+    }
 }
 
 /***************************************************************************

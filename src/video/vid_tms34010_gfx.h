@@ -586,6 +586,17 @@ gfx_setup(tms34010_t *gsp, int *psize, int *trans)
     return rop != 0;
 }
 
+/* PIXBLT and FILL use B10-B14 as temporaries and change them (UG p. 5-17 /
+   PDF 84, Table 12-7 p. 12-28 / PDF 301). The values they leave are not
+   documented; COUNT run down to 0 is modeled. While P is set the
+   instruction is still in progress. */
+static void
+gfx_done(tms34010_t *gsp)
+{
+    if (!P_FLAG())
+        COUNT() = 0;
+}
+
 static void
 pixblt_b_l(tms34010_t *gsp, UNUSED(uint16_t op))
 {
@@ -594,6 +605,7 @@ pixblt_b_l(tms34010_t *gsp, UNUSED(uint16_t op))
     int rop = gfx_setup(gsp, &psize, &trans);
 
     pixblt_b_op_table[psize][rop][trans](gsp, 1);
+    gfx_done(gsp);
 }
 
 static void
@@ -604,6 +616,7 @@ pixblt_b_xy(tms34010_t *gsp, UNUSED(uint16_t op))
     int rop = gfx_setup(gsp, &psize, &trans);
 
     pixblt_b_op_table[psize][rop][trans](gsp, 0);
+    gfx_done(gsp);
 }
 
 /* PBH picks the right-to-left loops (UG p. 6-12 / PDF 105). */
@@ -618,6 +631,7 @@ pixblt_any(tms34010_t *gsp, int src_is_linear, int dst_is_linear)
         pixblt_op_table[psize][rop][trans](gsp, src_is_linear, dst_is_linear);
     else
         pixblt_r_op_table[psize][rop][trans](gsp, src_is_linear, dst_is_linear);
+    gfx_done(gsp);
 }
 
 static void pixblt_l_l(tms34010_t *gsp, UNUSED(uint16_t op)) { pixblt_any(gsp, 1, 1); }
@@ -633,6 +647,7 @@ fill_l(tms34010_t *gsp, UNUSED(uint16_t op))
     int rop = gfx_setup(gsp, &psize, &trans);
 
     fill_op_table[psize][rop][trans](gsp, 1);
+    gfx_done(gsp);
 }
 
 static void
@@ -643,6 +658,7 @@ fill_xy(tms34010_t *gsp, UNUSED(uint16_t op))
     int rop = gfx_setup(gsp, &psize, &trans);
 
     fill_op_table[psize][rop][trans](gsp, 0);
+    gfx_done(gsp);
 }
 
 #else
