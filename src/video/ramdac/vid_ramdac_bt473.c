@@ -6,7 +6,7 @@
  *
  *          This file is part of the 86Box distribution.
  *
- *          Emulation of the Brooktree Bt473 true-colour RAMDAC, adapted
+ *          Emulation of the Brooktree Bt473 true-color RAMDAC, adapted
  *          from the Bt481 RAMDAC emulation.
  *
  *          Literature: Brooktree Bt473 data sheet, L473001 Rev. I
@@ -75,7 +75,7 @@ bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
 
     switch (rs) {
         case 0x00: /* address register, RAM write mode */
-        case 0x01: /* colour palette RAM */
+        case 0x01: /* color palette RAM */
         case 0x02: /* pixel read mask */
         case 0x03: /* address register, RAM read mode */
             svga_out(addr, val, svga);
@@ -103,7 +103,7 @@ bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
                     svga->dac_pos++;
                     break;
                 case 2:
-                    /* Overlay colour 0 is reserved (BT Table 2, p. 4-47 /
+                    /* Overlay color 0 is reserved (BT Table 2, p. 4-47 /
                        PDF 3). */
                     index = svga->dac_addr & 0x0f;
                     if (index) {
@@ -123,7 +123,7 @@ bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
         case 0x06: /* command register (BT p. 4-53 / PDF 9) */
             ramdac->command = val;
             bt473_log("Bt473: command = %02X\n", val);
-            /* CR4 selects 8-bit (1) or 6-bit (0) MPU colour data. */
+            /* CR4 selects 8-bit (1) or 6-bit (0) MPU color data. */
             svga_set_ramdac_type(svga, (val & 0x10) ? RAMDAC_8BIT : RAMDAC_6BIT);
             svga->fullchange = changeframecount;
             break;

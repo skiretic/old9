@@ -8,7 +8,7 @@
  *
  *          Tests of the TMS34010 core ported from MAME: known-answer rows
  *          from the examples of the TMS34010 User's Guide (SPVU001A, 1988,
- *          cited as "p. <printed> / PDF <page>"), rows for the behaviour
+ *          cited as "p. <printed> / PDF <page>"), rows for the behavior
  *          MAME leaves out (plane masking, window modes 1 and 2,
  *          interlaced timing, the display timing generator, undefined
  *          PSIZE values), a coverage gate over the operand forms used by

@@ -21,7 +21,7 @@
  *          Copyright 2026 skiretic.
  *
  *          This file is derived from MAME (src/devices/cpu/tms34010),
- *          which carries the following licence:
+ *          which carries the following license:
  *
  *          Redistribution and use in source and binary forms, with or
  *          without modification, are permitted provided that the

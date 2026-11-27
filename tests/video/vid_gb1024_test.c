@@ -768,7 +768,7 @@ row5_bt473(void)
     CHECK(svga->ramdac_type == RAMDAC_8BIT, "CR4 = 1: 8-bit");
     gb1024_set_clock(gb, 0x00);
 
-    /* CR4 masks colour reads to 6 bits. */
+    /* CR4 masks color reads to 6 bits. */
     dac_gsp_w(0, 0x40);
     dac_gsp_w(1, 0xff);
     dac_gsp_w(1, 0xff);
@@ -797,8 +797,8 @@ row5_bt473(void)
     svga->vgapal[0x9c].g = 0x20;
     svga->vgapal[0x9c].b = 0x30;
     svga->pallook[0x9c] = makecol32(0x10, 0x20, 0x30);
-    CHECK(gb1024_dac_pixel(svga, 0x4b, 0, 0x9c, 0) == makecol32(0x10, 0x20, 0x30), "4B: pseudo colour on G");
-    CHECK(gb1024_dac_pixel(svga, 0x5b, 0, 0x9c, 0) == makecol32(0x10, 0x20, 0x30), "5B: pseudo colour on G");
+    CHECK(gb1024_dac_pixel(svga, 0x4b, 0, 0x9c, 0) == makecol32(0x10, 0x20, 0x30), "4B: pseudo color on G");
+    CHECK(gb1024_dac_pixel(svga, 0x5b, 0, 0x9c, 0) == makecol32(0x10, 0x20, 0x30), "5B: pseudo color on G");
     CHECK(gb1024_dac_pixel(svga, 0x5f, 0, 0x9c, 0) == makecol32(0x80, 0xe0, 0x00), "5F: rrrgggbb bypass");
     CHECK(gb1024_dac_pixel(svga, 0xdf, 0x7c, 0x00, 0) == makecol32(0xf8, 0, 0), "DF: 15-bit red");
     CHECK(gb1024_dac_pixel(svga, 0xcf, 0x03, 0xe0, 0) == makecol32(0, 0xf8, 0), "CF: 15-bit green");
