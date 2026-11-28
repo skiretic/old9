@@ -207,7 +207,9 @@ gb1024_in(uint16_t addr, void *priv)
    C7E00h host address low and C7F00h host address high (OM p. 24). The
    Hercules software uses all of C7000h-C7CFFh as data; only the xx00h
    offsets of the other three are documented, so the whole 256-byte page
-   decodes to each. */
+   decodes to each. The host port sits on the ISA bus like the VGA memory,
+   so every access to it, here and at A0000h, costs the bus time the card
+   declares for its memory. */
 static int
 gb1024_slow_reg(uint32_t addr)
 {
@@ -268,6 +270,7 @@ gb1024_slow_readb(uint32_t addr, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_read_b;
     return gb1024_host_readb(gb, gb1024_slow_reg(addr), addr);
 }
 
@@ -276,6 +279,7 @@ gb1024_slow_readw(uint32_t addr, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_read_w;
     return gb1024_host_readw(gb, gb1024_slow_reg(addr), addr);
 }
 
@@ -284,6 +288,7 @@ gb1024_slow_writeb(uint32_t addr, uint8_t val, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_write_b;
     gb1024_host_writeb(gb, gb1024_slow_reg(addr), addr, val);
 }
 
@@ -292,6 +297,7 @@ gb1024_slow_writew(uint32_t addr, uint16_t val, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_write_w;
     gb1024_host_writew(gb, gb1024_slow_reg(addr), addr, val);
 }
 
@@ -304,6 +310,7 @@ gb1024_fast_readb(uint32_t addr, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_read_b;
     return gb1024_host_readb(gb, TMS34010_HOST_DATA, addr);
 }
 
@@ -312,6 +319,7 @@ gb1024_fast_readw(uint32_t addr, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_read_w;
     return gb1024_host_readw(gb, TMS34010_HOST_DATA, addr);
 }
 
@@ -320,6 +328,7 @@ gb1024_fast_writeb(uint32_t addr, uint8_t val, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_write_b;
     gb1024_host_writeb(gb, TMS34010_HOST_DATA, addr, val);
 }
 
@@ -328,6 +337,7 @@ gb1024_fast_writew(uint32_t addr, uint16_t val, void *priv)
 {
     gb1024_t *gb = (gb1024_t *) priv;
 
+    cycles -= gb->vga.svga.monitor->mon_video_timing_write_w;
     gb1024_host_writew(gb, TMS34010_HOST_DATA, addr, val);
 }
 

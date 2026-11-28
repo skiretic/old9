@@ -9,8 +9,8 @@
  *          Tests of the Hercules Graphics Station GB1024: the GSP
  *          address decode, the memory probes the Hercules software runs,
  *          the 46E8h/102h VGA enable, the BIOS board set-up, the Bt473,
- *          the clocks, the VRAM the VGA and the GSP share, and the line
- *          renderer.
+ *          the clocks, the VRAM the VGA and the GSP share, the line
+ *          renderer and the bus time of the host port.
  *
  *          The board and the RAMDAC are included as C, for their private
  *          functions; the svga, VGA and TMS34010 code is linked as it is.
@@ -1522,6 +1522,50 @@ row18_dac_width(void)
     CHECK(screen.line[0][0] == makecol32(0xa5, 0x5a, 0xff), "4B: A5 5A FF written in 8-bit mode still shows A5 5A FF (%08X)", screen.line[0][0]);
 }
 
+/* Rows 19-26: each host-port access, at C7000h and at A0000h, costs the
+   ISA bus time the card declares for its memory, as a VGA memory access
+   does. The timings are set to distinct test values so a charge of the
+   wrong size or none at all shows. */
+static void
+bus_time_row(uint32_t addr, int word, int write)
+{
+    monitor_t *mon = gb->vga.svga.monitor;
+    int        want;
+    int        before;
+
+    mon->mon_video_timing_read_b  = 11;
+    mon->mon_video_timing_read_w  = 13;
+    mon->mon_video_timing_write_b = 17;
+    mon->mon_video_timing_write_w = 19;
+    want = write ? (word ? 19 : 17) : (word ? 13 : 11);
+
+    CHECK(bus_find(addr) == ((addr >= 0xc0000) ? &gb->slow_mapping : &gb->fast_mapping), "%05X is the host port", addr);
+    host_adr(0x00001000);
+    cycles = 1000;
+    before = cycles;
+    if (write) {
+        if (word)
+            bus_writew(addr, 0x1234);
+        else
+            bus_writeb(addr, 0x12);
+    } else {
+        if (word)
+            (void) bus_readw(addr);
+        else
+            (void) bus_readb(addr);
+    }
+    CHECK(before - cycles == want, "%05X %s %s charges %d cycles (%d)", addr, word ? "word" : "byte", write ? "write" : "read", want, before - cycles);
+}
+
+static void row19_slow_readb(void) { bus_time_row(0xc7000, 0, 0); }
+static void row20_slow_readw(void) { bus_time_row(0xc7000, 1, 0); }
+static void row21_slow_writeb(void) { bus_time_row(0xc7000, 0, 1); }
+static void row22_slow_writew(void) { bus_time_row(0xc7000, 1, 1); }
+static void row23_fast_readb(void) { bus_time_row(0xa0000, 0, 0); }
+static void row24_fast_readw(void) { bus_time_row(0xa0000, 1, 0); }
+static void row25_fast_writeb(void) { bus_time_row(0xa0000, 0, 1); }
+static void row26_fast_writew(void) { bus_time_row(0xa0000, 1, 1); }
+
 int
 main(int argc, char **argv)
 {
@@ -1572,6 +1616,14 @@ main(int argc, char **argv)
         row("16. 32 bpp byte order", row16_32bpp);
         row("17. Bt473 overlay", row17_overlay);
         row("18. Bt473 6-bit data at write time", row18_dac_width);
+        row("19. C7000 byte read bus time", row19_slow_readb);
+        row("20. C7000 word read bus time", row20_slow_readw);
+        row("21. C7000 byte write bus time", row21_slow_writeb);
+        row("22. C7000 word write bus time", row22_slow_writew);
+        row("23. A0000 byte read bus time", row23_fast_readb);
+        row("24. A0000 word read bus time", row24_fast_readw);
+        row("25. A0000 byte write bus time", row25_fast_writeb);
+        row("26. A0000 word write bus time", row26_fast_writew);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);
