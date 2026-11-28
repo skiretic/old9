@@ -134,7 +134,19 @@ static const uint32_t gb1024_dot_clock[8] = {
    I/O response (I706 p. 4-620 / PDF 3, pins 30 and 31). The Hercules BIOS
    runs that sequence with 46E8h bit 4 as SETUP and bit 3 as VGAEN, and the
    Hercules BIOS and drivers clear bit 3 whenever they use the fast host
-   data window at A0000h-AFFFFh (OM p. 24 lists the window). */
+   data window at A0000h-AFFFFh (OM p. 24 lists the window). At POST the
+   BIOS clears bit 3 and then looks for a second adapter by reading back
+   the 3B4h and 3D4h CRTCs, which works only if the 82706 then leaves the
+   I/O bus too.
+
+   The 82706 reaches the shared VRAM only while RAMEN is active; inactive,
+   its DRAM pins float so that another device can drive the memory (I706
+   p. 4-620 / PDF 3, pin 28). The Hercules software sets the pixel size
+   latch to a TIGA depth before it loads GSP code into the VRAM, and back
+   to 0 before it uses the VGA. Its Windows 3.0 display VxD restores the
+   GSP code and then clears A0000h with all four planes enabled. That code
+   survives only if the clear does not reach the VRAM, so the latch is
+   modeled as driving RAMEN. */
 static void
 gb1024_update_decode(gb1024_t *gb)
 {
@@ -149,7 +161,7 @@ gb1024_update_decode(gb1024_t *gb)
         gb->vga_io_on = 0;
     }
 
-    if (vga_active)
+    if (vga_active && !gb->tiga_source)
         mem_mapping_enable(&svga->mapping);
     else
         mem_mapping_disable(&svga->mapping);
@@ -196,8 +208,14 @@ gb1024_out(uint16_t addr, uint8_t val, void *priv)
 
     if ((addr >= 0x03c6) && (addr <= 0x03c9))
         bt473_ramdac_out(addr, gb->clk_latch & 0x08, val, gb->ramdac, &gb->vga.svga);
-    else
+    else {
         vga_out(addr, val, &gb->vga);
+        /* A memory map select change in graphics register 6 moves and
+           re-enables the svga mapping; RAMEN still decides whether the
+           82706 has the VRAM. */
+        if ((addr == 0x03cf) && ((gb->vga.svga.gdcaddr & 0x0f) == 6))
+            gb1024_update_decode(gb);
+    }
 }
 
 static uint8_t
@@ -542,6 +560,7 @@ gb1024_set_pixel_size(gb1024_t *gb, uint8_t val)
         gb->first_line  = 1;
         gb->in_vblank   = 1;
         svga_set_override(&gb->vga.svga, tiga);
+        gb1024_update_decode(gb);
         /* The 82706 picture leaves the screen with the switch. A GSP that
            still has its reset timing (all I/O registers 0, UG p. 6-3 /
            PDF 96) times no frame and never replaces it, so blank it here;

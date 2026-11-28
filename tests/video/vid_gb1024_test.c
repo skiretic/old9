@@ -249,7 +249,8 @@ void mem_mapping_set_handler(mem_mapping_t *map,
     map->write_w = write_w;
     map->write_l = write_l;
 }
-void mem_mapping_set_addr(mem_mapping_t *map, uint32_t base, uint32_t size) { map->base = base; map->size = size; }
+/* As in mem.c, moving a mapping also enables it. */
+void mem_mapping_set_addr(mem_mapping_t *map, uint32_t base, uint32_t size) { map->base = base; map->size = size; map->enable = 1; }
 void mem_mapping_set_p(mem_mapping_t *map, void *priv) { map->priv = priv; }
 
 void
@@ -1601,6 +1602,82 @@ row27_vga_base(void)
     CHECK((card_gsp_read(0x00600210) & 0xff) == 0xa5, "option 0: GSP reads it at 00600210h");
 }
 
+/* Rows 28-31: the 82706 reaches the shared VRAM only while the pixel size
+   latch hands it the memory (RAMEN, I706 p. 4-620 / PDF 3, pin 28).
+   Windows 3.0's display VxD clears A0000h with all planes enabled after
+   it has restored the GSP code and set E0 to 0Fh; the clear must not
+   reach that code. The GSP word under VGA offset 0 depends on the memory
+   option, so it is taken from the card's VGA base. */
+static uint32_t
+vga_all_planes(void)
+{
+    vga_on();
+    bus_outb(0x3c2, 0x63);
+    bus_outb(0x3c4, 0x04);
+    bus_outb(0x3c5, 0x06);
+    bus_outb(0x3c4, 0x02);
+    bus_outb(0x3c5, 0x0f);
+    bus_outb(0x3ce, 0x05);
+    bus_outb(0x3cf, 0x00);
+    bus_outb(0x3ce, 0x06);
+    bus_outb(0x3cf, 0x05);
+    bus_outb(0x3ce, 0x08);
+    bus_outb(0x3cf, 0xff);
+    return gb ? (uint32_t) (gb->vga.svga.vram - gb->vram) << 3 : 0;
+}
+
+static void
+ramen_off_row(int option)
+{
+    uint32_t a;
+
+    cfg_memory = option;
+    card_reset();
+    a = vga_all_planes();
+    gb1024_gsp_write(gb, a >> 4, 0x1234, 0xffff);
+    gb1024_gsp_write(gb, 0x060000e0 >> 4, 0x000f, 0xffff);
+    bus_writeb(0xa0000, 0x00);
+    CHECK(card_gsp_read(a) == 0x1234, "option %d, E0 0F: A0000 write left GSP %08Xh alone (%04X)", option, a, card_gsp_read(a));
+    cfg_memory = 0;
+}
+
+static void row28_ramen_off(void) { ramen_off_row(0); }
+static void row29_ramen_off_dram(void) { ramen_off_row(2); }
+
+static void
+row30_ramen_gr6(void)
+{
+    uint32_t a = vga_all_planes();
+
+    gb1024_gsp_write(gb, a >> 4, 0x1234, 0xffff);
+    gb1024_gsp_write(gb, 0x060000e0 >> 4, 0x000f, 0xffff);
+    bus_outb(0x3ce, 0x06);
+    bus_outb(0x3cf, 0x05);
+    bus_outb(0x3cf, 0x01);
+    bus_outb(0x3cf, 0x05);
+    bus_writeb(0xa0000, 0x00);
+    CHECK(card_gsp_read(a) == 0x1234, "E0 0F: GR6 05 01 05, A0000 write left GSP %08Xh alone (%04X)", a, card_gsp_read(a));
+
+    gb1024_gsp_write(gb, 0x060000e0 >> 4, 0x0000, 0xffff);
+    bus_writeb(0xa0000, 0x00);
+    CHECK(card_gsp_read(a) == 0x0000, "E0 00: A0000 write reaches GSP %08Xh (%04X)", a, card_gsp_read(a));
+}
+
+/* Row 31: with 46E8h bit 3 clear the 82706 leaves the I/O bus, which the
+   BIOS relies on when it looks for a second adapter at POST. */
+static void
+row31_vgaen_io(void)
+{
+    vga_on();
+    bus_outb(0x3ce, 0x08);
+    bus_outb(0x3cf, 0xaa);
+    bus_outw(0x46e8, 0x0006);
+    bus_outb(0x3cf, 0x55);
+    CHECK(bus_inb(0x3cf) == 0xff, "06: 3CF answers nothing");
+    bus_outw(0x46e8, 0x000e);
+    CHECK(bus_inb(0x3cf) == 0xaa, "0E: GR8 kept AA, the write at 06 did not land");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1660,6 +1737,10 @@ main(int argc, char **argv)
         row("25. A0000 byte write bus time", row25_fast_writeb);
         row("26. A0000 word write bus time", row26_fast_writew);
         row("27. VGA window per memory option", row27_vga_base);
+        row("28. 82706 off the VRAM while the GSP owns it", row28_ramen_off);
+        row("29. same with the DRAM option", row29_ramen_off_dram);
+        row("30. GR6 map change keeps the 82706 off", row30_ramen_gr6);
+        row("31. VGAEN off takes the 82706 off the I/O bus", row31_vgaen_io);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);
