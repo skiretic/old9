@@ -524,6 +524,16 @@ gb1024_set_pixel_size(gb1024_t *gb, uint8_t val)
         gb->first_line  = 1;
         gb->in_vblank   = 1;
         svga_set_override(&gb->vga.svga, tiga);
+        /* The 82706 picture leaves the screen with the switch. A GSP that
+           still has its reset timing (all I/O registers 0, UG p. 6-3 /
+           PDF 96) times no frame and never replaces it, so blank it here;
+           a timed frame overwrites it at the next vertical blank. */
+        if (tiga && (xsize > 0) && (ysize > 0)) {
+            video_wait_for_buffer();
+            for (int y = 0; (y < ysize) && (y < buffer32->h); y++)
+                memset(buffer32->line[y], 0, MIN(xsize, buffer32->w) * sizeof(uint32_t));
+            video_blit_memtoscreen(0, 0, xsize, ysize);
+        }
         gb1024_log("GB1024: display source %s\n", tiga ? "GSP" : "VGA");
     }
 }
