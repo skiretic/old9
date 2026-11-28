@@ -141,7 +141,12 @@ gb1024_update_decode(gb1024_t *gb)
         gb->vga_io_on = 0;
     }
 
-    if (vga_active)
+    /* The 82706 reaches the shared VRAM only while the board hands it the
+       memory: with RAMEN inactive its DRAM pins float (I706 p. 4-620 / PDF 3,
+       pin 28). The Hercules software sets the pixel size latch to a TIGA
+       depth before it loads GSP code into the VRAM and back to 0 before VGA
+       use, so the latch is modeled as driving RAMEN. */
+    if (vga_active && !gb->tiga_source)
         mem_mapping_enable(&svga->mapping);
     else
         mem_mapping_disable(&svga->mapping);
@@ -188,8 +193,14 @@ gb1024_out(uint16_t addr, uint8_t val, void *priv)
 
     if ((addr >= 0x03c6) && (addr <= 0x03c9))
         bt473_ramdac_out(addr, gb->clk_latch & 0x08, val, gb->ramdac, &gb->vga.svga);
-    else
+    else {
         vga_out(addr, val, &gb->vga);
+        /* A memory map select change in graphics register 6 moves and
+           re-enables the svga mapping; RAMEN still decides whether the
+           82706 has the VRAM. */
+        if (addr == 0x03cf)
+            gb1024_update_decode(gb);
+    }
 }
 
 static uint8_t
@@ -524,6 +535,7 @@ gb1024_set_pixel_size(gb1024_t *gb, uint8_t val)
         gb->first_line  = 1;
         gb->in_vblank   = 1;
         svga_set_override(&gb->vga.svga, tiga);
+        gb1024_update_decode(gb);
         gb1024_log("GB1024: display source %s\n", tiga ? "GSP" : "VGA");
     }
 }
