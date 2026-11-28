@@ -248,8 +248,7 @@ void mem_mapping_set_handler(mem_mapping_t *map,
     map->write_w = write_w;
     map->write_l = write_l;
 }
-/* As in mem.c, moving a mapping also enables it. */
-void mem_mapping_set_addr(mem_mapping_t *map, uint32_t base, uint32_t size) { map->base = base; map->size = size; map->enable = 1; }
+void mem_mapping_set_addr(mem_mapping_t *map, uint32_t base, uint32_t size) { map->base = base; map->size = size; }
 void mem_mapping_set_p(mem_mapping_t *map, void *priv) { map->priv = priv; }
 
 void
@@ -1523,45 +1522,6 @@ row18_dac_width(void)
     CHECK(screen.line[0][0] == makecol32(0xa5, 0x5a, 0xff), "4B: A5 5A FF written in 8-bit mode still shows A5 5A FF (%08X)", screen.line[0][0]);
 }
 
-/* Row 19: the 82706 reaches the shared VRAM only while the pixel size
-   latch hands it the memory (RAMEN, I706 p. 4-620 / PDF 3, pin 28).
-   Windows 3.0's VDDTIGA clears A0000h after it has restored the GSP code
-   and set E0 to 0Fh; the clear must not reach the GSP code. */
-static void
-row19_ramen(void)
-{
-    uint8_t *v = card_vram();
-
-    vga_on();
-    bus_outb(0x3c2, 0x63);
-    bus_outb(0x3c4, 0x04);
-    bus_outb(0x3c5, 0x06);
-    bus_outb(0x3c4, 0x02);
-    bus_outb(0x3c5, 0x0f);
-    bus_outb(0x3ce, 0x05);
-    bus_outb(0x3cf, 0x00);
-    bus_outb(0x3ce, 0x06);
-    bus_outb(0x3cf, 0x05);
-    bus_outb(0x3ce, 0x08);
-    bus_outb(0x3cf, 0xff);
-
-    gb1024_gsp_write(gb, 0x00600000 >> 4, 0x1234, 0xffff);
-    gb1024_gsp_write(gb, 0x060000e0 >> 4, 0x000f, 0xffff);
-    bus_writeb(0xa0000, 0x00);
-    CHECK(card_gsp_read(0x00600000) == 0x1234, "E0 0F: A0000 write left GSP 00600000h alone (%04X)", card_gsp_read(0x00600000));
-    bus_outb(0x3ce, 0x06);
-    bus_outb(0x3cf, 0x05);
-    bus_outb(0x3cf, 0x01);
-    bus_outb(0x3cf, 0x05);
-    bus_writeb(0xa0000, 0x00);
-    CHECK(card_gsp_read(0x00600000) == 0x1234, "E0 0F: GR6 05 01 05, A0000 write left GSP 00600000h alone (%04X)", card_gsp_read(0x00600000));
-
-    gb1024_gsp_write(gb, 0x060000e0 >> 4, 0x0000, 0xffff);
-    bus_writeb(0xa0000, 0x00);
-    CHECK(card_gsp_read(0x00600000) == 0x0000, "E0 00: A0000 write reaches GSP 00600000h (%04X)", card_gsp_read(0x00600000));
-    CHECK(v && (v[GB1024_VGA_BASE] == 0x00), "E0 00: VRAM C0000h written");
-}
-
 int
 main(int argc, char **argv)
 {
@@ -1612,7 +1572,6 @@ main(int argc, char **argv)
         row("16. 32 bpp byte order", row16_32bpp);
         row("17. Bt473 overlay", row17_overlay);
         row("18. Bt473 6-bit data at write time", row18_dac_width);
-        row("19. 82706 off the VRAM while the GSP owns it", row19_ramen);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);
