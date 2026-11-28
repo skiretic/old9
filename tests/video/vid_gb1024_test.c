@@ -23,7 +23,7 @@
  *          Rows 1-10 run the card as configured by default, with no
  *          memory option; rows 11-14 run it with the 2 MB DRAM option;
  *          rows 15-26 run it again with no memory option; row 27 sets
- *          the option itself.
+ *          the option itself; rows 28-32 run with no memory option.
  *
  * Authors: skiretic
  *
@@ -473,6 +473,16 @@ vga_on(void)
     bus_outw(0x46e8, 0x000e);
 }
 
+/* The 82706 dot clock its Miscellaneous Output bits 3-2 select: OS3, OS2,
+   or EXTCLK, taken as unwired (I706 p. 4-621 / PDF 4, pins 50-52). */
+static uint32_t
+vga_hz(void)
+{
+    static const uint32_t hz[4] = { 25175000, 28322000, 0, 0 };
+
+    return hz[(gb->vga.svga.miscout >> 2) & 3];
+}
+
 /* ------------------------------------------------------------------------
    Checks
    ------------------------------------------------------------------------ */
@@ -716,7 +726,8 @@ row4_post(void)
     CHECK(gb->vga.svga.dac_mask == mask, "3C6 write while RS2 = 1 left the read mask alone");
     CHECK((bus_readw(0xc7e00) == 0) && (bus_readw(0xc7f00) == 0), "HSTADR 0");
     CHECK(vga_io_present() && !gb->tiga_source, "VGA on, VGA source");
-    CHECK(!timer_is_enabled(&gb->line_timer), "VCLK stopped on code 2");
+    CHECK(vga_hz() && ((gb->vclk * 8) == vga_hz()) && timer_is_enabled(&gb->line_timer),
+          "code 2: VCLK = 82706 dot clock / 8 (%u Hz)", (unsigned) (gb->vclk * 8));
     CHECK(gb->bios_rom.rom[0x6000] == 0x00 && gb->bios_rom.rom[0x6fff] == 0x00, "C6000-C6FFF reads 00");
 }
 
@@ -814,7 +825,8 @@ row5_bt473(void)
 static void
 row6_clocks(void)
 {
-    static const uint32_t hz[8] = { 0, 20000000, 0, 36000000, 44900000, 64000000, 25175000, 50350000 };
+    /* Code 2 with the 82706 on OS3 (Miscellaneous Output 63h). */
+    static const uint32_t hz[8] = { 0, 20000000, 25175000, 36000000, 44900000, 64000000, 25175000, 50350000 };
     static const struct {
         int    code;
         int    htotal;
@@ -825,6 +837,7 @@ row6_clocks(void)
         { 5, 0xa4, 0, 48.48 }, { 4, 0x9d, 1, 35.52 }, { 1, 0x4e, 0, 31.65 }
     };
 
+    gb->vga.svga.miscout = 0x63;
     for (int c = 0; c < 8; c++) {
         gb1024_gsp_write(gb, 0x060000c0 >> 4, c, 0xffff);
         CHECK((gb->vclk * 8) == hz[c], "code %d -> %u Hz", c, hz[c]);
@@ -951,11 +964,11 @@ row8_render(void)
 
 /* Row 9: GSP code that stops VCLK from inside the line callback. The
    program, run from VRAM byte 1000h through the reset vector, is
-   MOVI 2,A0; MOVE A0,@060000C0h; JRUC $. */
+   MOVI 0,A0; MOVE A0,@060000C0h; JRUC $. */
 static void
 row9_gsp_stops_vclk(void)
 {
-    static const uint16_t prog[] = { 0x09c0, 0x0002, 0x0580, 0x00c0, 0x0600, 0xc0ff };
+    static const uint16_t prog[] = { 0x09c0, 0x0000, 0x0580, 0x00c0, 0x0600, 0xc0ff };
 
     for (unsigned i = 0; i < sizeof(prog) / sizeof(prog[0]); i++) {
         gb->vram[0x1000 + 2 * i]     = prog[i] & 0xff;
@@ -973,7 +986,7 @@ row9_gsp_stops_vclk(void)
     tsc += 1000000;
     /* A callback that does not return is caught by the ctest timeout. */
     gb1024_line_poll(gb);
-    CHECK(gb->clk_latch == 0x02, "GSP wrote clock code 2 (%X)", gb->clk_latch);
+    CHECK(gb->clk_latch == 0x00, "GSP wrote clock code 0 (%X)", gb->clk_latch);
     CHECK(!timer_is_enabled(&gb->line_timer), "line timer left off");
 }
 
@@ -1678,6 +1691,74 @@ row31_vgaen_io(void)
     CHECK(bus_inb(0x3cf) == 0xaa, "0E: GR8 kept AA, the write at 06 did not land");
 }
 
+
+/* Emulated seconds from the line timer's start to the next display
+   interrupt, polling one scan line per call; -1 if none comes within two
+   frames. */
+static double
+next_di(void)
+{
+    uint64_t t0 = (gb->line_timer.ts_integer << 32) | gb->line_timer.ts_frac;
+
+    gb->gsp->ioregs[TMS34010_INTPEND] &= ~TMS34010_DI;
+    for (int l = 0; l < 2 * 0x20d; l++) {
+        gb1024_line_poll(gb);
+        if (gb->gsp->ioregs[TMS34010_INTPEND] & TMS34010_DI) {
+            uint64_t t1 = (gb->line_timer.ts_integer << 32) | gb->line_timer.ts_frac;
+
+            return ((double) (t1 - t0) / 4294967296.0) / cpuclock;
+        }
+    }
+    return -1.0;
+}
+
+/* Row 32: with clock code 2 latched the GSP's video timing runs from the
+   82706's dot clock / 8, so a display interrupt (UG p. 9-13 / PDF 204)
+   still comes once a frame, and the frame follows a Miscellaneous Output
+   clock change. 640 x 480 timing: 100 VCLKs a line, 525 lines. */
+static void
+row32_code2_di(void)
+{
+    static const uint32_t hz[2] = { 25175000, 28322000 };
+    static const uint8_t  misc[2] = { 0x63, 0x67 };
+
+    vga_on();
+    bus_outb(0x3c2, 0x63);
+    tms34010_io_write(gb->gsp, TMS34010_HESYNC, 0x000b, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_HEBLNK, 0x000c, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_HSBLNK, 0x005c, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_HTOTAL, 0x0063, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VESYNC, 0x0001, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VEBLNK, 0x0022, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VSBLNK, 0x0202, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_VTOTAL, 0x020c, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_DPYINT, 0x0131, 0xffff);
+    tms34010_io_write(gb->gsp, TMS34010_DPYCTL, 0xc020, 0xffff);
+    gb->gsp->ioregs[TMS34010_VCOUNT] = 0;
+
+    /* The Hercules hand-back to the VGA: C0 <- 0Ah, then 02h. */
+    gb1024_gsp_write(gb, 0x060000c0 >> 4, 0x000a, 0xffff);
+    gb1024_gsp_write(gb, 0x060000c0 >> 4, 0x0002, 0xffff);
+
+    for (int m = 0; m < 2; m++) {
+        double want = 525.0 * 100.0 * 8.0 / (double) hz[m];
+        double t;
+
+        bus_outb(0x3c2, misc[m]);
+        CHECK((gb->vclk * 8) == hz[m], "Misc %02X, code 2: VCLK %u Hz, want %u / 8", misc[m], (unsigned) gb->vclk, hz[m]);
+        CHECK(timer_is_enabled(&gb->line_timer), "Misc %02X, code 2: line timer on", misc[m]);
+        next_di();
+        t = next_di();
+        CHECK((t > want * 0.999) && (t < want * 1.001), "Misc %02X, code 2: DI every %.4f ms, want %.4f", misc[m], t * 1000.0, want * 1000.0);
+    }
+
+    bus_outb(0x3c2, 0x6b);
+    CHECK(!timer_is_enabled(&gb->line_timer) && !gb->vclk, "Misc 6B (EXTCLK, not wired), code 2: VCLK stopped");
+    gb1024_gsp_write(gb, 0x060000c0 >> 4, 0x0006, 0xffff);
+    bus_outb(0x3c2, 0x67);
+    CHECK((gb->vclk * 8) == 25175000, "code 6: Misc change leaves the TIGA clock alone");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1741,6 +1822,7 @@ main(int argc, char **argv)
         row("29. same with the DRAM option", row29_ramen_off_dram);
         row("30. GR6 map change keeps the 82706 off", row30_ramen_gr6);
         row("31. VGAEN off takes the 82706 off the I/O bus", row31_vgaen_io);
+        row("32. code 2: display interrupts at the 82706 clock", row32_code2_di);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);

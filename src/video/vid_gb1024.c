@@ -115,12 +115,13 @@ gb1024_log(const char *fmt, ...)
 #endif
 
 static void    gb1024_out(uint16_t addr, uint8_t val, void *priv);
+static void    gb1024_update_vclk(gb1024_t *gb);
 static uint8_t gb1024_in(uint16_t addr, void *priv);
 
 /* Dot clock per clock code, bits 2-0 of the clock select latch. The Hercules
    software uses code 2 to hand the display to the 82706, whose own clock
    inputs are not on this latch; code 0 is never written. The GSP's VCLK is
-   the dot clock / 8 in every mode. */
+   the dot clock / 8 in every mode, the 82706's in code 2. */
 static const uint32_t gb1024_dot_clock[8] = {
     0, 20000000, 0, 36000000, 44900000, 64000000, 25175000, 50350000
 };
@@ -215,6 +216,9 @@ gb1024_out(uint16_t addr, uint8_t val, void *priv)
            82706 has the VRAM. */
         if ((addr == 0x03cf) && ((gb->vga.svga.gdcaddr & 0x0f) == 6))
             gb1024_update_decode(gb);
+        /* With clock code 2 the 82706's dot clock also drives VCLK. */
+        else if ((addr == 0x03c2) && ((gb->clk_latch & 0x07) == 2))
+            gb1024_update_vclk(gb);
     }
 }
 
@@ -528,22 +532,53 @@ gb1024_recalc_period(gb1024_t *gb)
         gb->vclk_period = 0;
 }
 
-/* Clock select latch: bits 2-0 pick the dot clock, bit 3 is the Bt473's
-   RS2. Codes 0 and 2 drive no TIGA clock, so VCLK stops and the GSP's
-   video timing with it. */
-static void
-gb1024_set_clock(gb1024_t *gb, uint8_t val)
+/* The 82706 dot clock: OS3 (25.17 MHz) or OS2 (28.3 MHz) as Miscellaneous
+   Output bits 3-2 select. The other codes select EXTCLK, which is not known
+   to be wired on this board, or are reserved (I706 p. 4-621 / PDF 4,
+   pins 50-52). */
+static uint32_t
+gb1024_vga_dot_clock(const gb1024_t *gb)
 {
-    gb->clk_latch = val;
-    gb->vclk      = gb1024_dot_clock[val & 0x07] / 8;
+    switch (gb->vga.svga.miscout & 0x0c) {
+        case 0x00:
+            return 25175000;
+        case 0x04:
+            return 28322000;
+        default:
+            return 0;
+    }
+}
+
+/* VCLK is derived from the dot clock of the video system (UG p. 9-3 /
+   PDF 194). The Hercules software uses code 2 to hand the dot clock to the
+   82706, and one mux is modeled as feeding both the Bt473 and the VCLK
+   divider, so in code 2 the GSP keeps its video timing at the 82706's dot
+   clock / 8. Code 0 drives no clock, so VCLK stops and the GSP's video
+   timing with it. */
+static void
+gb1024_update_vclk(gb1024_t *gb)
+{
+    if ((gb->clk_latch & 0x07) == 2)
+        gb->vclk = gb1024_vga_dot_clock(gb) / 8;
+    else
+        gb->vclk = gb1024_dot_clock[gb->clk_latch & 0x07] / 8;
     tms34010_set_vclk(gb->gsp, gb->vclk);
     gb1024_recalc_period(gb);
 
     if (!gb->vclk) {
-        gb1024_log("GB1024: clock code %i, VCLK stopped\n", val & 0x07);
+        gb1024_log("GB1024: clock code %i, VCLK stopped\n", gb->clk_latch & 0x07);
         timer_disable(&gb->line_timer);
     } else if (!timer_is_enabled(&gb->line_timer))
         timer_set_delay_u64(&gb->line_timer, 2 * TIMER_USEC);
+}
+
+/* Clock select latch: bits 2-0 pick the dot clock, bit 3 is the Bt473's
+   RS2. */
+static void
+gb1024_set_clock(gb1024_t *gb, uint8_t val)
+{
+    gb->clk_latch = val;
+    gb1024_update_vclk(gb);
 }
 
 /* Pixel size latch. Bits 1-0 give the GSP pixel depth the board fetches
