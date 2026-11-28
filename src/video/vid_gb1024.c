@@ -554,11 +554,6 @@ gb1024_dac_pixel(const svga_t *svga, uint8_t cmd, uint8_t r, uint8_t g, uint8_t 
             pr = svga->vgapal[r & svga->dac_mask].r;
             pg = svga->vgapal[g & svga->dac_mask].g;
             pb = svga->vgapal[b & svga->dac_mask].b;
-            if (svga->ramdac_type != RAMDAC_8BIT) {
-                pr = video_6to8[pr & 0x3f];
-                pg = video_6to8[pg & 0x3f];
-                pb = video_6to8[pb & 0x3f];
-            }
             return makecol32(pr, pg, pb);
         case 1:
             return makecol32(r, g, b);
@@ -798,6 +793,9 @@ gb1024_init(const device_t *info)
 
     gb->ramdac   = device_add(&bt473_ramdac_device);
     svga->ramdac = gb->ramdac;
+    /* The Bt473 stores its palette as 8 bits in both MPU modes and does
+       the 6-bit conversion itself (BT p. 4-47 / PDF 3). */
+    svga_set_ramdac_type(svga, RAMDAC_8BIT);
 
     /* HCS is tied so the GSP comes out of reset halted, waiting for the
        host (UG p. 6-35 / PDF 128). */

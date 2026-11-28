@@ -546,7 +546,7 @@ row1_decode(void)
     gb1024_gsp_write(gb, 0x06000010 >> 4, 0x0001, 0xffff);
     gb1024_gsp_write(gb, 0x06000010 >> 4, 0x0002, 0xffff);
     gb1024_gsp_write(gb, 0x06000010 >> 4, 0x0003, 0xffff);
-    CHECK((gb->vga.svga.vgapal[5].r == 1) && (gb->vga.svga.vgapal[5].g == 2) && (gb->vga.svga.vgapal[5].b == 3), "06000010 = RS 1 (palette)");
+    CHECK((gb->vga.svga.vgapal[5].r == 0x04) && (gb->vga.svga.vgapal[5].g == 0x08) && (gb->vga.svga.vgapal[5].b == 0x0c), "06000010 = RS 1 (palette, 6-bit data in the MSBs)");
     gb1024_gsp_write(gb, 0x06000020 >> 4, 0x007f, 0xffff);
     CHECK(gb->vga.svga.dac_mask == 0x7f, "06000020 = RS 2 (read mask)");
     CHECK(gb1024_gsp_read(gb, 0x06000030 >> 4) == 0xff06, "06000030 = RS 3 (address read, undriven high byte)");
@@ -748,7 +748,7 @@ row5_bt473(void)
     CHECK((dac_gsp_r(3) == 0xff) && (svga->dac_pos == 2), "two writes: address held, counter at blue");
     dac_gsp_w(1, 0x33);
     CHECK(dac_gsp_r(0) == 0x00, "FFh wraps to 00h after blue");
-    CHECK((svga->vgapal[0xff].r == 0x11) && (svga->vgapal[0xff].g == 0x22) && (svga->vgapal[0xff].b == 0x33), "entry FFh written");
+    CHECK((svga->vgapal[0xff].r == 0x44) && (svga->vgapal[0xff].g == 0x88) && (svga->vgapal[0xff].b == 0xcc), "entry FFh written, 6-bit data in the MSBs");
 
     /* Overlay: one address register, ADDR4-7 ignored. */
     gb1024_set_clock(gb, 0x08);
@@ -765,7 +765,7 @@ row5_bt473(void)
     CHECK((r == 1) && (g == 2) && (b == 3), "overlay 23h reads overlay 3 (%02X %02X %02X)", r, g, b);
     dac_gsp_w(2, 0x5f);
     CHECK((bt473_ramdac_get_command(gb->ramdac) == 0x5f) && (dac_gsp_r(2) == 0x5f), "RS 110 = command");
-    CHECK(svga->ramdac_type == RAMDAC_8BIT, "CR4 = 1: 8-bit");
+    CHECK(svga->ramdac_type == RAMDAC_8BIT, "svga holds the palette as 8 bits");
     gb1024_set_clock(gb, 0x00);
 
     /* CR4 masks color reads to 6 bits. */
@@ -778,7 +778,7 @@ row5_bt473(void)
     gb1024_set_clock(gb, 0x08);
     bus_outb(0x3c6, 0x4b);
     gb1024_set_clock(gb, 0x00);
-    CHECK(svga->ramdac_type == RAMDAC_6BIT, "host 3C6 with RS2 = 1 reaches the command register");
+    CHECK(bt473_ramdac_get_command(gb->ramdac) == 0x4b, "host 3C6 with RS2 = 1 reaches the command register");
     dac_gsp_w(3, 0x40);
     CHECK(dac_gsp_r(1) == 0x3f, "6-bit read");
 
@@ -1476,6 +1476,52 @@ row17_overlay(void)
     CHECK(screen.line[0][0] == makecol32(0x00, 0x00, 0xf8), "T8: DF, 801F -> blue (%08X)", screen.line[0][0]);
 }
 
+/* Row 18: the Bt473 takes 6-bit color data into the upper 6 bits of the
+   8-bit RAM when it is written, and reads back the upper 6 bits, so a
+   change of CR4 later does not rescale the colors already loaded. The two
+   checks on data written in 8-bit mode, then read and shown in 6-bit
+   mode, are modeled: BT p. 4-47 does not state them. */
+static void
+row18_dac_width(void)
+{
+    svga_t  *svga = &gb->vga.svga;
+    uint32_t pix[1];
+    uint8_t  r;
+    uint8_t  g;
+    uint8_t  b;
+
+    bt473_ramdac_out(0x3c6, 1, 0x4b, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c6, 0, 0xff, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c8, 0, 0x01, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x2a, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x2a, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x2a, gb->ramdac, svga);
+
+    pix[0] = 0x01;
+    render_pixels(0x0f, 0x4b, 1, pix, 1);
+    CHECK(screen.line[0][0] == makecol32(0xa8, 0xa8, 0xa8), "4B: 2A written in 6-bit mode shows A8 (%08X)", screen.line[0][0]);
+    render_pixels(0x0f, 0x5b, 1, pix, 1);
+    CHECK(screen.line[0][0] == makecol32(0xa8, 0xa8, 0xa8), "5B: 2A written in 6-bit mode still shows A8 (%08X)", screen.line[0][0]);
+    CHECK(svga->pallook[1] == makecol32(0xa8, 0xa8, 0xa8), "5B: VGA palette entry 1 is A8 (%08X)", svga->pallook[1]);
+    bt473_ramdac_out(0x3c7, 0, 0x01, gb->ramdac, svga);
+    r = bt473_ramdac_in(0x3c9, 0, gb->ramdac, svga);
+    CHECK(r == 0xa8, "5B: entry 1 reads A8 in 8-bit mode (%02X)", r);
+
+    bt473_ramdac_out(0x3c8, 0, 0x02, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0xa5, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0x5a, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c9, 0, 0xff, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c6, 1, 0x4b, gb->ramdac, svga);
+    bt473_ramdac_out(0x3c7, 0, 0x02, gb->ramdac, svga);
+    r = bt473_ramdac_in(0x3c9, 0, gb->ramdac, svga);
+    g = bt473_ramdac_in(0x3c9, 0, gb->ramdac, svga);
+    b = bt473_ramdac_in(0x3c9, 0, gb->ramdac, svga);
+    CHECK((r == 0x29) && (g == 0x16) && (b == 0x3f), "4B: A5 5A FF written in 8-bit mode read 29 16 3F (%02X %02X %02X)", r, g, b);
+    pix[0] = 0x02;
+    render_pixels(0x0f, 0x4b, 1, pix, 1);
+    CHECK(screen.line[0][0] == makecol32(0xa5, 0x5a, 0xff), "4B: A5 5A FF written in 8-bit mode still shows A5 5A FF (%08X)", screen.line[0][0]);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1525,6 +1571,7 @@ main(int argc, char **argv)
         row("15. interlaced field order", row15_interlace);
         row("16. 32 bpp byte order", row16_32bpp);
         row("17. Bt473 overlay", row17_overlay);
+        row("18. Bt473 6-bit data at write time", row18_dac_width);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);

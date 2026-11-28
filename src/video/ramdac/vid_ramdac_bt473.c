@@ -65,7 +65,11 @@ bt473_log(const char *fmt, ...)
    (BT Table 2, p. 4-47 / PDF 3). Both live in svga (dac_addr, dac_pos),
    so the palette and the overlay paths below share them, the same way
    the chip does. In 6-bit mode D6 and D7 are ignored on writes and read
-   as zero (BT p. 4-47 / PDF 3). */
+   as zero (BT p. 4-47 / PDF 3).
+
+   The palette RAM and the DACs are 8 bits wide in both modes; CR4 only
+   sets how many bits the MPU moves. svga is kept in 8-bit mode and the
+   palette is stored as the DACs see it. */
 void
 bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
 {
@@ -74,8 +78,15 @@ bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
     int             index;
 
     switch (rs) {
-        case 0x00: /* address register, RAM write mode */
         case 0x01: /* color palette RAM */
+            /* 6-bit data goes to the 6 MSBs with the 2 LSBs zero, at write
+               time (BT p. 4-47 / PDF 3, CR4 p. 4-53 / PDF 9). */
+            if (!(ramdac->command & 0x10))
+                val = (val & 0x3f) << 2;
+            svga_out(addr, val, svga);
+            break;
+
+        case 0x00: /* address register, RAM write mode */
         case 0x02: /* pixel read mask */
         case 0x03: /* address register, RAM read mode */
             svga_out(addr, val, svga);
@@ -91,7 +102,7 @@ bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
             /* The overlay registers are 8 bits wide. In 6-bit mode D5-D0
                are the 6 MSBs and the 2 LSBs are zero (BT p. 4-47 / PDF 3),
                so the registers are kept as the DAC sees them. */
-            if (svga->ramdac_type != RAMDAC_8BIT)
+            if (!(ramdac->command & 0x10))
                 val = (val & 0x3f) << 2;
             switch (svga->dac_pos) {
                 case 0:
@@ -123,8 +134,8 @@ bt473_ramdac_out(uint16_t addr, int rs2, uint8_t val, void *priv, svga_t *svga)
         case 0x06: /* command register (BT p. 4-53 / PDF 9) */
             ramdac->command = val;
             bt473_log("Bt473: command = %02X\n", val);
-            /* CR4 selects 8-bit (1) or 6-bit (0) MPU color data. */
-            svga_set_ramdac_type(svga, (val & 0x10) ? RAMDAC_8BIT : RAMDAC_6BIT);
+            /* CR4 selects 8-bit (1) or 6-bit (0) MPU color data; the
+               colors already loaded keep their 8 bits. */
             svga->fullchange = changeframecount;
             break;
 
@@ -152,6 +163,12 @@ bt473_ramdac_in(uint16_t addr, int rs2, void *priv, svga_t *svga)
             break;
 
         case 0x01:
+            /* 6-bit reads return the 6 MSBs (BT p. 4-47 / PDF 3). */
+            temp = svga_in(addr, svga);
+            if (!(ramdac->command & 0x10))
+                temp >>= 2;
+            break;
+
         case 0x02:
             temp = svga_in(addr, svga);
             break;
@@ -176,7 +193,7 @@ bt473_ramdac_in(uint16_t addr, int rs2, void *priv, svga_t *svga)
                 default:
                     break;
             }
-            if (svga->ramdac_type != RAMDAC_8BIT)
+            if (!(ramdac->command & 0x10))
                 temp >>= 2;
             break;
 
@@ -215,8 +232,7 @@ bt473_ramdac_init(UNUSED(const device_t *info))
 {
     /* The command and read mask registers are not initialized at power-up
        (BT p. 4-50 / PDF 6, p. 4-53 / PDF 9); the host sets both before it
-       turns the display on. Zero here leaves svga's 6-bit default in step
-       with CR4. */
+       turns the display on. Zero here starts the MPU port in 6-bit mode. */
     bt473_ramdac_t *ramdac = (bt473_ramdac_t *) calloc(1, sizeof(bt473_ramdac_t));
 
     return ramdac;
