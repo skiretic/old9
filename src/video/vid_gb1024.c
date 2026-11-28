@@ -50,10 +50,18 @@
 
 #define GB1024_VRAM_SIZE (1 << 20)
 #define GB1024_DRAM_SIZE (2 << 20)
-/* The 82706's 256 KB sit in the top quarter of the VRAM. The Hercules
-   software expects VGA use to overwrite GSP memory from bit address
-   00600000h up, which is VRAM byte C0000h. */
+/* On the plain board the 82706's 256 KB sit in the top quarter of the
+   VRAM. The Hercules software expects VGA use to overwrite GSP memory
+   from bit address 00600000h up, which is VRAM byte C0000h. */
 #define GB1024_VGA_BASE  0xc0000
+/* The 2 MB DRAM option replaces the memory mapper PALs (NMM0/NMM1 become
+   MM0/MM1, OM p. 18) and no source gives its 82706 base. It is
+   modeled as the bottom quarter, the mapper driving both of its address
+   bits low. The top quarter is ruled out: the option's NOTINT_S mode file
+   declares an offscreen workspace at bit address 00600000h, which the
+   Windows 3.0 driver keeps drawing into while a full-screen DOS box
+   shows. */
+#define GB1024_VGA_BASE_DRAM 0x00000
 
 /* The GSP's INCLK is taken as the board's 60 MHz oscillator, the one that
    fits the part's speed grade. The core counts local clock periods, which
@@ -795,9 +803,9 @@ gb1024_init(const device_t *info)
     video_inform(VIDEO_FLAG_TYPE_SPECIAL, &timing_vga);
 
     /* The 82706 is an IBM VGA with no extended registers (I706 p. 4-625..
-       4-626 / PDF 8-9). Its memory is the top quarter of the board VRAM;
-       the 4 KB svga reads past its last byte fall in the slack at the end
-       of the board array. */
+       4-626 / PDF 8-9). Its memory is one quarter of the board VRAM; the
+       4 KB svga reads past its last byte fall in the next quarter or in
+       the slack at the end of the board array. */
     vga_init(info, &gb->vga, 0);
     svga = &gb->vga.svga;
     /* The board owns the 3A0h-3DFh handler set and gates it with VGAEN, so
@@ -806,10 +814,11 @@ gb1024_init(const device_t *info)
 
     gb->vram = calloc(GB1024_VRAM_SIZE + 4096, 1);
     free(svga->vram);
-    svga->vram = gb->vram + GB1024_VGA_BASE;
-
-    if (device_get_config_int("memory"))
-        gb->dram = calloc(GB1024_DRAM_SIZE, 1);
+    if (device_get_config_int("memory")) {
+        gb->dram   = calloc(GB1024_DRAM_SIZE, 1);
+        svga->vram = gb->vram + GB1024_VGA_BASE_DRAM;
+    } else
+        svga->vram = gb->vram + GB1024_VGA_BASE;
 
     gb->ramdac   = device_add(&bt473_ramdac_device);
     svga->ramdac = gb->ramdac;

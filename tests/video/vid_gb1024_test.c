@@ -22,7 +22,8 @@
  *
  *          Rows 1-10 run the card as configured by default, with no
  *          memory option; rows 11-14 run it with the 2 MB DRAM option;
- *          rows from 15 on run it again with no memory option.
+ *          rows 15-26 run it again with no memory option; row 27 sets
+ *          the option itself.
  *
  * Authors: skiretic
  *
@@ -850,13 +851,11 @@ row6_clocks(void)
     }
 }
 
-/* Row 7: VRAM shared by the VGA and the GSP. Runs against the plain VGA
-   too. */
+/* Writes A5h through the VGA to plane 2 byte 10h, which is byte 42h of
+   the 82706's memory. */
 static void
-row7_shared(void)
+vga_plane2_write(void)
 {
-    uint8_t *v;
-
     vga_on();
     bus_outb(0x3c2, 0x63);
     bus_outb(0x3c4, 0x04);
@@ -870,6 +869,16 @@ row7_shared(void)
     bus_outb(0x3ce, 0x08);
     bus_outb(0x3cf, 0xff);
     bus_writeb(0xa0010, 0xa5);
+}
+
+/* Row 7: VRAM shared by the VGA and the GSP. Runs against the plain VGA
+   too. */
+static void
+row7_shared(void)
+{
+    uint8_t *v;
+
+    vga_plane2_write();
 
     v = card_vram();
     CHECK(v && (v[GB1024_VGA_BASE + 4 * 0x10 + 2] == 0xa5), "plane 2 byte 10h at VRAM C0042h");
@@ -1566,6 +1575,32 @@ static void row24_fast_readw(void) { bus_time_row(0xa0000, 1, 0); }
 static void row25_fast_writeb(void) { bus_time_row(0xa0000, 0, 1); }
 static void row26_fast_writew(void) { bus_time_row(0xa0000, 1, 1); }
 
+/* Row 27: the 82706 window moves to the bottom quarter of the VRAM with
+   the DRAM option and stays in the top quarter without it. */
+static void
+row27_vga_base(void)
+{
+    uint8_t *v;
+
+    cfg_memory = 2;
+    card_reset();
+    vga_plane2_write();
+    v = card_vram();
+    CHECK(gb->vga.svga.vram == gb->vram + 0x00000, "option 2: svga VRAM is the board's bottom quarter");
+    CHECK(v[0x00042] == 0xa5, "option 2: plane 2 byte 10h at VRAM 00042h");
+    CHECK(v[0xc0042] == 0x00, "option 2: VRAM C0042h untouched");
+    CHECK((card_gsp_read(0x00000210) & 0xff) == 0xa5, "option 2: GSP reads it at 00000210h");
+
+    cfg_memory = 0;
+    card_reset();
+    vga_plane2_write();
+    v = card_vram();
+    CHECK(gb->vga.svga.vram == gb->vram + 0xc0000, "option 0: svga VRAM is the board's top quarter");
+    CHECK(v[0xc0042] == 0xa5, "option 0: plane 2 byte 10h at VRAM C0042h");
+    CHECK(v[0x00042] == 0x00, "option 0: VRAM 00042h untouched");
+    CHECK((card_gsp_read(0x00600210) & 0xff) == 0xa5, "option 0: GSP reads it at 00600210h");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1624,6 +1659,7 @@ main(int argc, char **argv)
         row("24. A0000 word read bus time", row24_fast_readw);
         row("25. A0000 byte write bus time", row25_fast_writeb);
         row("26. A0000 word write bus time", row26_fast_writew);
+        row("27. VGA window per memory option", row27_vga_base);
     }
 
     printf("rows run %d, rows failed %d, checks passed %d, checks failed %d\n", rows_run, rows_failed, pass_count, fail_count);
