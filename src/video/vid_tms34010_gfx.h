@@ -573,13 +573,14 @@ static const uint8_t pixelsize_lookup[32] = {
     0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4
 };
 
-/* Picks the pixel processing for a PIXBLT or FILL from CONTROL. */
+/* Picks the pixel processing for a PIXBLT or FILL from CONTROL. Loop
+   variant 5 is the modeled 32-bit pixel of PSIZE 20h, below. */
 static int
 gfx_setup(tms34010_t *gsp, int *psize, int *trans)
 {
     int rop = (IOREG(REG_CONTROL) >> 10) & 0x1f;
 
-    *psize                = pixelsize_lookup[IOREG(REG_PSIZE) & 0x1f];
+    *psize                = (IOREG(REG_PSIZE) == 0x20) ? 5 : pixelsize_lookup[IOREG(REG_PSIZE) & 0x1f];
     *trans                = (IOREG(REG_CONTROL) & 0x20) >> 5;
     gsp->pixel_op         = pixel_op_table[rop];
     gsp->pixel_op_timing  = pixel_op_timing_table[rop];
@@ -597,6 +598,234 @@ gfx_done(tms34010_t *gsp)
         COUNT() = 0;
 }
 
+/* 32-bit pixels. The TMS34010 leaves PSIZE 20h undefined (UG p. 6-45 /
+   PDF 138); it is modeled on the TMS34020, where PSIZE 20h is a 32-bit
+   pixel for XY conversion and for FILL and PIXBLT (TMS34020 UG p. 4-77 /
+   PDF 170). A pixel is two words, low word first. The cycle counts are
+   modeled as for two 16-bit pixels. */
+typedef struct gfx32_t {
+    void     (*word_write)(tms34010_t *gsp, uint32_t offset, uint16_t data);
+    uint16_t (*word_read)(tms34010_t *gsp, uint32_t offset);
+    int        opx;
+    int        trans;
+    int        timing;
+} gfx32_t;
+
+static void
+gfx32_init(tms34010_t *gsp, gfx32_t *g, int opx, int trans, int fill)
+{
+    if (IOREG(REG_DPYCTL) & 0x0800) {
+        g->word_write = shiftreg_w;
+        g->word_read  = fill ? dummy_shiftreg_r : shiftreg_r;
+    } else {
+        g->word_write = memory_w;
+        g->word_read  = memory_r;
+    }
+    g->opx   = opx;
+    g->trans = trans;
+    if (opx)
+        g->timing = trans ? (2 + gsp->pixel_op_timing) : gsp->pixel_op_timing;
+    else
+        g->timing = trans ? 4 : 2;
+}
+
+static uint32_t
+gfx32_read(tms34010_t *gsp, const gfx32_t *g, uint32_t a)
+{
+    return g->word_read(gsp, a) | ((uint32_t) g->word_read(gsp, a + 0x10) << 16);
+}
+
+/* One pixel through pixel processing, PMASK and transparency, as the
+   smaller sizes do it. */
+static void
+gfx32_pixel(tms34010_t *gsp, const gfx32_t *g, uint32_t a, uint32_t pixel)
+{
+    uint32_t dst = 0;
+
+    if (g->opx || g->trans)
+        dst = gfx32_read(gsp, g, a);
+    if (g->opx) {
+        if (gsp->pixel_op == pixel_op17) {
+            uint64_t sum = (uint64_t) pixel + dst;
+
+            pixel = (sum > 0xffffffffULL) ? 0xffffffff : (uint32_t) sum;
+        } else
+            pixel = gsp->pixel_op(dst, 0xffffffff, pixel);
+    }
+    pixel &= ~gsp->pmask32;
+    if (g->trans && !pixel)
+        return;
+    g->word_write(gsp, a, pixel & 0xffff);
+    g->word_write(gsp, a + 0x10, pixel >> 16);
+}
+
+static void
+gfx32_eat(tms34010_t *gsp, int src_update, int src_is_linear, int dst_is_linear)
+{
+    if (gsp->gfxcycles > gsp->icount) {
+        gsp->gfxcycles -= gsp->icount;
+        gsp->icount = 0;
+        gsp->pc -= 0x10;
+    } else {
+        gsp->icount -= gsp->gfxcycles;
+        gsp->st &= ~STBIT_P;
+        if (src_update) {
+            if (src_is_linear)
+                SADDR() += DYDX_Y() * SPTCH();
+            else
+                SADDR_Y() += DYDX_Y();
+        }
+        if (dst_is_linear)
+            DADDR() += DYDX_Y() * DPTCH();
+        else
+            DADDR_Y() += DYDX_Y();
+    }
+}
+
+/* Clips an XY destination and handles window mode 1. Returns 0 when
+   nothing is to be drawn. */
+static int
+gfx32_dest(tms34010_t *gsp, int srcbpp, uint32_t *saddr, int dst_is_linear, uint32_t *daddr, int *dx, int *dy, int cycles)
+{
+    tms34010_xy_t dstxy = { 0, 0 };
+
+    if (!dst_is_linear) {
+        dstxy = DADDR_XY();
+        gsp->gfxcycles += cycles + apply_window(gsp, srcbpp, saddr, &dstxy, dx, dy);
+        *daddr = DXYTOL(dstxy);
+    } else
+        *daddr = DADDR();
+    *daddr &= ~0x1f;
+
+    if ((*dx <= 0) || (*dy <= 0))
+        return 0;
+
+    if ((WINDOW_CHECKING() == 1) && !dst_is_linear) {
+        CLR_V();
+        DADDR_XY() = dstxy;
+        DYDX_X()   = *dx;
+        DYDX_Y()   = *dy;
+        IOREG(REG_INTPEND) |= TMS34010_WV;
+        check_interrupt();
+        return 0;
+    }
+    return 1;
+}
+
+static void
+fill_32(tms34010_t *gsp, int dst_is_linear, int opx, int trans)
+{
+    if (!P_FLAG()) {
+        gfx32_t  g;
+        uint32_t daddr;
+        int      dx = (int16_t) DYDX_X();
+        int      dy = (int16_t) DYDX_Y();
+
+        gfx32_init(gsp, &g, opx, trans, 1);
+        gsp->gfxcycles = 4;
+        if (!gfx32_dest(gsp, 0, NULL, dst_is_linear, &daddr, &dx, &dy, 2))
+            return;
+
+        gsp->gfxcycles += 2;
+        gsp->st |= STBIT_P;
+        for (int y = 0; y < dy; y++) {
+            gsp->gfxcycles += compute_fill_cycles(0, 0, dx * 2, g.timing);
+            for (int x = 0; x < dx; x++)
+                gfx32_pixel(gsp, &g, daddr + (x << 5), COLOR1());
+            daddr += DPTCH();
+        }
+    }
+    gfx32_eat(gsp, 0, 0, dst_is_linear);
+}
+
+static void
+pixblt_b_32(tms34010_t *gsp, int dst_is_linear, int opx, int trans)
+{
+    if (!P_FLAG()) {
+        gfx32_t  g;
+        uint32_t saddr = SADDR();
+        uint32_t daddr;
+        int      dx = (int16_t) DYDX_X();
+        int      dy = (int16_t) DYDX_Y();
+
+        gfx32_init(gsp, &g, opx, trans, 0);
+        gsp->gfxcycles = 4;
+        if (!gfx32_dest(gsp, 1, &saddr, dst_is_linear, &daddr, &dx, &dy, 2))
+            return;
+
+        gsp->st |= STBIT_P;
+        for (int y = 0; y < dy; y++) {
+            gsp->gfxcycles += compute_fill_cycles(0, 0, dx * 2, g.timing) + ((dx + 15) >> 4) * 2;
+            for (int x = 0; x < dx; x++) {
+                uint32_t s   = saddr + x;
+                uint16_t src = (IOREG(REG_DPYCTL) & 0x0800) ? shiftreg_r(gsp, s & ~0x0f) : memory_raw_r(gsp, s & ~0x0f);
+
+                gfx32_pixel(gsp, &g, daddr + (x << 5), ((src >> (s & 0x0f)) & 1) ? COLOR1() : COLOR0());
+            }
+            saddr += SPTCH();
+            daddr += DPTCH();
+        }
+        gsp->gfxcycles += 2;
+    }
+    gfx32_eat(gsp, 1, 1, dst_is_linear);
+}
+
+/* PBH copies each row from its right end, PBV the rows from the bottom
+   (UG p. 6-12..6-13 / PDF 105-106). */
+static void
+pixblt_32(tms34010_t *gsp, int src_is_linear, int dst_is_linear, int opx, int trans)
+{
+    if (!P_FLAG()) {
+        gfx32_t  g;
+        uint32_t saddr = src_is_linear ? SADDR() : SXYTOL(SADDR_XY());
+        uint32_t daddr;
+        int      dx = (int16_t) DYDX_X();
+        int      dy = (int16_t) DYDX_Y();
+        int      xreverse;
+        int      yreverse;
+
+        gfx32_init(gsp, &g, opx, trans, 0);
+        gsp->gfxcycles = 7 + (src_is_linear ? 0 : 2);
+        if (!gfx32_dest(gsp, 32, &saddr, dst_is_linear, &daddr, &dx, &dy, 2 + !src_is_linear))
+            return;
+        saddr &= ~0x1f;
+
+        /* As for the smaller sizes, a linear-to-linear transfer starts
+           from SADDR and DADDR as given: with PBH they address the right
+           end of the row, and PBV only reverses the pitch. */
+        xreverse = !!PBH();
+        yreverse = (IOREG(REG_CONTROL) >> 9) & 1;
+        if (src_is_linear && dst_is_linear) {
+            if (xreverse) {
+                saddr -= dx << 5;
+                daddr -= dx << 5;
+            }
+        } else if (yreverse) {
+            saddr += (dy - 1) * gsp->convsp;
+            daddr += (dy - 1) * gsp->convdp;
+        }
+
+        gsp->st |= STBIT_P;
+        for (int y = 0; y < dy; y++) {
+            gsp->gfxcycles += compute_pixblt_cycles(0, 0, dx * 2, g.timing);
+            for (int i = 0; i < dx; i++) {
+                int      x   = xreverse ? (dx - 1 - i) : i;
+                uint32_t src = gfx32_read(gsp, &g, saddr + (x << 5));
+
+                gfx32_pixel(gsp, &g, daddr + (x << 5), src);
+            }
+            if (!yreverse) {
+                saddr += SPTCH();
+                daddr += DPTCH();
+            } else {
+                saddr -= SPTCH();
+                daddr -= DPTCH();
+            }
+        }
+    }
+    gfx32_eat(gsp, 1, src_is_linear, dst_is_linear);
+}
+
 static void
 pixblt_b_l(tms34010_t *gsp, UNUSED(uint16_t op))
 {
@@ -604,7 +833,10 @@ pixblt_b_l(tms34010_t *gsp, UNUSED(uint16_t op))
     int trans;
     int rop = gfx_setup(gsp, &psize, &trans);
 
-    pixblt_b_op_table[psize][rop][trans](gsp, 1);
+    if (psize == 5)
+        pixblt_b_32(gsp, 1, rop, trans);
+    else
+        pixblt_b_op_table[psize][rop][trans](gsp, 1);
     gfx_done(gsp);
 }
 
@@ -615,7 +847,10 @@ pixblt_b_xy(tms34010_t *gsp, UNUSED(uint16_t op))
     int trans;
     int rop = gfx_setup(gsp, &psize, &trans);
 
-    pixblt_b_op_table[psize][rop][trans](gsp, 0);
+    if (psize == 5)
+        pixblt_b_32(gsp, 0, rop, trans);
+    else
+        pixblt_b_op_table[psize][rop][trans](gsp, 0);
     gfx_done(gsp);
 }
 
@@ -627,7 +862,9 @@ pixblt_any(tms34010_t *gsp, int src_is_linear, int dst_is_linear)
     int trans;
     int rop = gfx_setup(gsp, &psize, &trans);
 
-    if (!PBH())
+    if (psize == 5)
+        pixblt_32(gsp, src_is_linear, dst_is_linear, rop, trans);
+    else if (!PBH())
         pixblt_op_table[psize][rop][trans](gsp, src_is_linear, dst_is_linear);
     else
         pixblt_r_op_table[psize][rop][trans](gsp, src_is_linear, dst_is_linear);
@@ -646,7 +883,10 @@ fill_l(tms34010_t *gsp, UNUSED(uint16_t op))
     int trans;
     int rop = gfx_setup(gsp, &psize, &trans);
 
-    fill_op_table[psize][rop][trans](gsp, 1);
+    if (psize == 5)
+        fill_32(gsp, 1, rop, trans);
+    else
+        fill_op_table[psize][rop][trans](gsp, 1);
     gfx_done(gsp);
 }
 
@@ -657,7 +897,10 @@ fill_xy(tms34010_t *gsp, UNUSED(uint16_t op))
     int trans;
     int rop = gfx_setup(gsp, &psize, &trans);
 
-    fill_op_table[psize][rop][trans](gsp, 0);
+    if (psize == 5)
+        fill_32(gsp, 0, rop, trans);
+    else
+        fill_op_table[psize][rop][trans](gsp, 0);
     gfx_done(gsp);
 }
 

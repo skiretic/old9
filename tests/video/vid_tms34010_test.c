@@ -2145,9 +2145,10 @@ run_io_rows(void)
     CHK_M(0x15530, 0x0000);
 
     /* PSIZE values other than 1, 2, 4, 8, 16 are undefined (p. 6-45 /
-       PDF 138); the write is recorded. */
-    row(NULL, "PSIZE = 20h", "p. 6-45 / PDF 138");
-    io(TMS34010_PSIZE, 0x20);
+       PDF 138); the write is recorded. 20h is modeled as a 32-bit pixel
+       and has its own rows. */
+    row(NULL, "PSIZE = 18h", "p. 6-45 / PDF 138");
+    io(TMS34010_PSIZE, 0x18);
     chk("undefined PSIZE writes", g.undefined_psize, 1);
     io(TMS34010_PSIZE, 0x08);
     chk("undefined PSIZE writes", g.undefined_psize, 1);
@@ -2798,6 +2799,159 @@ boot_test(void)
     return 0;
 }
 
+/***************************************************************************
+    32-bit pixels
+***************************************************************************/
+
+/* PSIZE 20h is undefined on the TMS34010 (p. 6-45 / PDF 138); the core
+   models it on the TMS34020's 32-bit pixel (TMS34020 UG p. 4-77 /
+   PDF 170). DPTCH 400h, CONVDP 15h, OFFSET 0: pixel (x,y) sits at
+   y * 400h + x * 20h, low word first. */
+static void
+w32(uint32_t a, uint32_t v)
+{
+    w16(a, LO(v));
+    w16(a + 0x10, HI(v));
+}
+
+static uint32_t
+r32(uint32_t a)
+{
+    return r16(a) | ((uint32_t) r16(a + 0x10) << 16);
+}
+
+#define PIX32(x, y) ((uint32_t) (y) * 0x400 + (uint32_t) (x) * 0x20)
+
+static void
+setup32(void)
+{
+    BREG(1) = 0x400;
+    BREG(3) = 0x400;
+    BREG(4) = 0;
+    io(TMS34010_CONVSP, 0x15);
+    io(TMS34010_CONVDP, 0x15);
+    io(TMS34010_PSIZE, 0x20);
+}
+
+static void
+run_psize32_rows(void)
+{
+    group("PSIZE 20h (modeled)");
+
+    row(NULL, "CVXYL X=1 at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, RR(0xe800, 0, 1));
+    setup32();
+    AREG(0) = 0x00000001;
+    step();
+    CHK_A(1, 0x20);
+
+    row(NULL, "CVXYL (3,2) at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, RR(0xe800, 0, 1));
+    setup32();
+    AREG(0) = 0x00020003;
+    step();
+    CHK_A(1, 0x860);
+
+    row(NULL, "FILL XY 2x2 at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, 0x0fe0);
+    setup32();
+    BREG(2) = 0x00010001;
+    BREG(7) = 0x00020002;
+    BREG(9) = 0x12345678;
+    run_to(CODE + 0x10);
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) {
+            uint32_t e = ((x >= 1) && (x <= 2) && (y >= 1) && (y <= 2)) ? 0x12345678 : 0;
+
+            if (r32(PIX32(x, y)) != e)
+                fail("pixel (%d,%d) = %08X, expected %08X", x, y, r32(PIX32(x, y)), e);
+        }
+    CHK_B(2, 0x00030001);
+
+    row(NULL, "FILL L 3 pixels at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, 0x0fc0);
+    setup32();
+    BREG(2) = 0x10000;
+    BREG(7) = 0x00010003;
+    BREG(9) = 0xcafef00d;
+    run_to(CODE + 0x10);
+    chk("pixel 0", r32(0x10000), 0xcafef00d);
+    chk("pixel 1", r32(0x10020), 0xcafef00d);
+    chk("pixel 2", r32(0x10040), 0xcafef00d);
+    chk("pixel 3", r32(0x10060), 0);
+
+    row(NULL, "FILL XY XOR + T at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, 0x0fe0);
+    setup32();
+    w32(PIX32(0, 1), 0x0f0f0f0f);
+    BREG(2) = 0x00010000;
+    BREG(7) = 0x00010002;
+    BREG(9) = 0x0f0f0f0f;
+    io(TMS34010_CONTROL, 0x2820);
+    run_to(CODE + 0x10);
+    chk("pixel (0,1), result 0 is transparent", r32(PIX32(0, 1)), 0x0f0f0f0f);
+    chk("pixel (1,1)", r32(PIX32(1, 1)), 0x0f0f0f0f);
+
+    row(NULL, "PIXBLT B,XY at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, 0x0fa0);
+    setup32();
+    w16(0x200010, 0x0005);
+    BREG(0) = 0x200010;
+    BREG(1) = 0x10;
+    BREG(2) = 0x00010002;
+    BREG(7) = 0x00010004;
+    BREG(8) = 0x11111111;
+    BREG(9) = 0xaabbccdd;
+    run_to(CODE + 0x10);
+    chk("pixel (2,1)", r32(PIX32(2, 1)), 0xaabbccdd);
+    chk("pixel (3,1)", r32(PIX32(3, 1)), 0x11111111);
+    chk("pixel (4,1)", r32(PIX32(4, 1)), 0xaabbccdd);
+    chk("pixel (5,1)", r32(PIX32(5, 1)), 0x11111111);
+    chk("pixel (6,1)", r32(PIX32(6, 1)), 0);
+
+    row(NULL, "PIXBLT L,XY at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, 0x0f20);
+    setup32();
+    w32(0x200000, 0x01020304);
+    w32(0x200020, 0x05060708);
+    BREG(0) = 0x200000;
+    BREG(1) = 0x80;
+    BREG(2) = 0x00030001;
+    BREG(7) = 0x00010002;
+    run_to(CODE + 0x10);
+    chk("pixel (1,3)", r32(PIX32(1, 3)), 0x01020304);
+    chk("pixel (2,3)", r32(PIX32(2, 3)), 0x05060708);
+    chk("pixel (3,3)", r32(PIX32(3, 3)), 0);
+
+    /* PBH copies right to left, so an overlapping move one pixel right
+       keeps every source pixel (p. 6-12..6-13 / PDF 105-106). */
+    row(NULL, "PIXBLT XY,XY PBH at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, 0x0f60);
+    setup32();
+    w32(PIX32(0, 4), 0xa0a0a0a0);
+    w32(PIX32(1, 4), 0xb1b1b1b1);
+    w32(PIX32(2, 4), 0xc2c2c2c2);
+    BREG(0) = 0x00040000;
+    BREG(2) = 0x00040001;
+    BREG(7) = 0x00010003;
+    io(TMS34010_CONTROL, 0x0100);
+    run_to(CODE + 0x10);
+    chk("pixel (1,4)", r32(PIX32(1, 4)), 0xa0a0a0a0);
+    chk("pixel (2,4)", r32(PIX32(2, 4)), 0xb1b1b1b1);
+    chk("pixel (3,4)", r32(PIX32(3, 4)), 0xc2c2c2c2);
+
+    row(NULL, "PIXT A0,*A1.XY PMASK at 32 bpp", "34020 UG p. 4-77 / PDF 170");
+    code(1, RR(0xf000, 0, 1));
+    setup32();
+    w32(PIX32(2, 1), 0xffffffff);
+    io(TMS34010_PMASK, 0x00ff);
+    AREG(0) = 0x12345678;
+    AREG(1) = 0x00010002;
+    step();
+    chk("pixel (2,1)", r32(PIX32(2, 1)), 0x12ff56ff);
+    chk("pixel (1,1)", r32(PIX32(1, 1)), 0);
+}
+
 int
 main(void)
 {
@@ -2813,6 +2967,7 @@ main(void)
     run_control_rows();
     run_move_rows();
     run_gfx_rows();
+    run_psize32_rows();
     run_matrix();
     run_window_rows();
     run_io_rows();

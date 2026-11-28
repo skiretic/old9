@@ -22,9 +22,11 @@
  *          - window modes 1 and 2 for PIXBLT, FILL, LINE, PIXT and DRAV;
  *          - interlaced display timing;
  *          - display timing generated here, line by line, for the board;
- *          - PSIZE values other than 1, 2, 4, 8 and 16 are undefined
- *            (UG p. 6-45 / PDF 138); they keep MAME's handling and are
- *            logged;
+ *          - PSIZE 20h, undefined on the TMS34010 (UG p. 6-45 /
+ *            PDF 138), is modeled as the TMS34020's 32-bit pixel
+ *            (TMS34020 UG p. 4-77 / PDF 170) for XY conversion, PIXT,
+ *            DRAV, LINE, FILL and PIXBLT; other undefined values keep
+ *            MAME's handling and are logged;
  *          - V and the window violation request for PIXT, DRAV and LINE
  *            in every window mode;
  *          - transparency judged on the pixel, not on the whole source
@@ -381,38 +383,43 @@ static void write_pixel_t_16(tms34010_t *gsp, uint32_t offset, uint32_t data) { 
 static void write_pixel_r_16(tms34010_t *gsp, uint32_t offset, uint32_t data) { write_pixel_word(gsp, offset & 0xfffffff0, data, 1, 0); }
 static void write_pixel_r_t_16(tms34010_t *gsp, uint32_t offset, uint32_t data) { write_pixel_word(gsp, offset & 0xfffffff0, data, 1, 1); }
 
-/* 32-bit pixels are undefined on the TMS34010 (UG p. 6-45 / PDF 138);
-   MAME's handling is kept, without plane masking. */
-static void
-write_pixel_32(tms34010_t *gsp, uint32_t offset, uint32_t data)
+/* 32-bit pixels: PSIZE 20h is undefined on the TMS34010 (UG p. 6-45 /
+   PDF 138) and is modeled on the TMS34020, where it is a 32-bit pixel
+   (TMS34020 UG p. 4-77 / PDF 170). The pixel is two words, written with
+   the plane mask, pixel processing and transparency of the 16-bit
+   pixels; ADDS saturates at FFFFFFFFh. */
+static uint32_t raster_op_17(tms34010_t *gsp, uint32_t newpix, uint32_t oldpix);
+
+static inline void
+write_pixel_dword(tms34010_t *gsp, uint32_t a, uint32_t data, int rop, int trans)
 {
-    write_dword(gsp, offset & 0xffffffe0, data);
+    uint32_t pm = gsp->pmask32;
+    uint32_t old;
+
+    if (!rop && !pm) {
+        if (!trans || data)
+            write_dword(gsp, a, data);
+        return;
+    }
+    if (!rop && trans && !(data & ~pm))
+        return;
+    old = read_dword(gsp, a);
+    if (gsp->raster_op == raster_op_17) {
+        uint64_t sum = (uint64_t) data + (old & ~pm);
+
+        data = (sum > 0xffffffffULL) ? 0xffffffff : (uint32_t) sum;
+    } else if (rop)
+        data = gsp->raster_op(gsp, data, old & ~pm);
+    data &= ~pm;
+    if (rop && trans && !data)
+        return;
+    write_dword(gsp, a, data | (old & pm));
 }
 
-static void
-write_pixel_t_32(tms34010_t *gsp, uint32_t offset, uint32_t data)
-{
-    if (data)
-        write_dword(gsp, offset & 0xffffffe0, data);
-}
-
-static void
-write_pixel_r_32(tms34010_t *gsp, uint32_t offset, uint32_t data)
-{
-    uint32_t a = offset & 0xffffffe0;
-
-    write_dword(gsp, a, gsp->raster_op(gsp, data, read_dword(gsp, a)));
-}
-
-static void
-write_pixel_r_t_32(tms34010_t *gsp, uint32_t offset, uint32_t data)
-{
-    uint32_t a = offset & 0xffffffe0;
-
-    data = gsp->raster_op(gsp, data, read_dword(gsp, a));
-    if (data)
-        write_dword(gsp, a, data);
-}
+static void write_pixel_32(tms34010_t *gsp, uint32_t offset, uint32_t data) { write_pixel_dword(gsp, offset & 0xffffffe0, data, 0, 0); }
+static void write_pixel_t_32(tms34010_t *gsp, uint32_t offset, uint32_t data) { write_pixel_dword(gsp, offset & 0xffffffe0, data, 0, 1); }
+static void write_pixel_r_32(tms34010_t *gsp, uint32_t offset, uint32_t data) { write_pixel_dword(gsp, offset & 0xffffffe0, data, 1, 0); }
+static void write_pixel_r_t_32(tms34010_t *gsp, uint32_t offset, uint32_t data) { write_pixel_dword(gsp, offset & 0xffffffe0, data, 1, 1); }
 
 static void
 write_pixel_shiftreg(tms34010_t *gsp, uint32_t offset, UNUSED(uint32_t data))
@@ -681,7 +688,7 @@ tms34010_io_write(tms34010_t *gsp, int reg, uint16_t data, uint16_t mask)
             switch (data) {
                 default:
                     /* Only 1, 2, 4, 8 and 16 are defined (UG p. 6-45 /
-                       PDF 138). */
+                       PDF 138); 20h is modeled below. */
                     gsp->undefined_psize++;
                     tms34010_log("TMS34010: undefined PSIZE %04X written, PC = %08X\n", data, gsp->pc);
                     gsp->pixelshift = 0;
@@ -700,6 +707,13 @@ tms34010_io_write(tms34010_t *gsp, int reg, uint16_t data, uint16_t mask)
                     break;
                 case 0x10:
                     gsp->pixelshift = 4;
+                    break;
+                case 0x20:
+                    /* Undefined on the TMS34010 (UG p. 6-45 / PDF 138);
+                       modeled on the TMS34020, where PSIZE 20h shifts X
+                       by 5 for XY conversion (TMS34020 UG p. 4-77 /
+                       PDF 170). */
+                    gsp->pixelshift = 5;
                     break;
             }
             break;
