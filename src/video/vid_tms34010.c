@@ -47,6 +47,8 @@
  * Authors: Alex Pasadyn, Zsolt Vasvari,
  *          skiretic
  *
+ *          Parts based on code by Aaron Giles.
+ *
  *          Copyright Alex Pasadyn, Zsolt Vasvari.
  *          Copyright 2026 skiretic.
  *

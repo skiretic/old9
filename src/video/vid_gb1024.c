@@ -63,9 +63,10 @@
    shows. */
 #define GB1024_VGA_BASE_DRAM 0x00000
 
-/* The GSP's INCLK is taken as the board's 60 MHz oscillator, the one that
-   fits the part's speed grade. The core counts local clock periods, which
-   run at INCLK / 8 (UG p. A-41 / PDF 612). */
+/* The GSP's INCLK (UG p. 2-7) is modeled as the board's 60.000 MHz
+   oscillator, the one that matches the -60 speed grade marked on the GSP;
+   no trace to the GSP is documented. The core counts local clock periods,
+   which run at INCLK / 8 (UG p. A-41 / PDF 612). */
 #define GB1024_GSP_CLOCK (60000000ULL / 8ULL)
 
 typedef struct gb1024_t {
@@ -118,10 +119,14 @@ static void    gb1024_out(uint16_t addr, uint8_t val, void *priv);
 static void    gb1024_update_vclk(gb1024_t *gb);
 static uint8_t gb1024_in(uint16_t addr, void *priv);
 
-/* Dot clock per clock code, bits 2-0 of the clock select latch. The Hercules
-   software uses code 2 to hand the display to the 82706, whose own clock
-   inputs are not on this latch; code 0 is never written. The GSP's VCLK is
-   the dot clock / 8 in every mode, the 82706's in code 2. */
+/* Dot clock per clock code, bits 2-0 of the clock select latch. The
+   frequencies are the ones the Hercules TEST program names for each code's
+   mode. Codes 1, 3, 4, 5 and 7 match oscillators on the board; code 6 has
+   none of its own and is taken as the 50.35 MHz one divided by 2. Which
+   oscillator a code selects is modeled, as no schematic is available. The
+   Hercules software uses code 2 to hand the display to the 82706, whose own
+   clock inputs are not on this latch; code 0 is never written. The GSP's
+   VCLK is the dot clock / 8 in every mode, the 82706's in code 2. */
 static const uint32_t gb1024_dot_clock[8] = {
     0, 20000000, 0, 36000000, 44900000, 64000000, 25175000, 50350000
 };
@@ -973,7 +978,7 @@ static const device_config_t gb1024_config[] = {
 const device_t gb1024_device = {
     .name          = "Hercules Graphics Station GB1024",
     .internal_name = "hercules_gb1024",
-    .flags         = DEVICE_ISA,
+    .flags         = DEVICE_ISA | DEVICE_ISA16,
     .local         = 0,
     .init          = gb1024_init,
     .close         = gb1024_close,

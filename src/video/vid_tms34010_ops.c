@@ -15,6 +15,8 @@
  * Authors: Alex Pasadyn, Zsolt Vasvari,
  *          skiretic
  *
+ *          Parts based on code by Aaron Giles.
+ *
  *          Copyright Alex Pasadyn, Zsolt Vasvari.
  *          Copyright 2026 skiretic.
  *
@@ -263,8 +265,8 @@ window_pixel(tms34010_t *gsp, tms34010_xy_t xy)
 #define ZEXTEND(val,width) if (width) (val) &= ((uint32_t)0xffffffff >> (32 - (width)))
 #define SEXTEND(val,width) if (width) (val) = (int32_t)((uint32_t)(val) << (32 - (width))) >> (32 - (width))
 
-#define SXYTOL(val)   ((((int16_t)(val).y * gsp->convsp) + ((int16_t)(val).x << gsp->pixelshift)) + OFFSET())
-#define DXYTOL(val)   ((((int16_t)(val).y * gsp->convdp) + ((int16_t)(val).x << gsp->pixelshift)) + OFFSET())
+#define SXYTOL(val)   ((((int16_t)(val).y * gsp->convsp) + (int32_t)((uint32_t)(int32_t)(int16_t)(val).x << gsp->pixelshift)) + OFFSET())
+#define DXYTOL(val)   ((((int16_t)(val).y * gsp->convdp) + (int32_t)((uint32_t)(int32_t)(int16_t)(val).x << gsp->pixelshift)) + OFFSET())
 
 #define COUNT_CYCLES(x)   gsp->icount -= x
 #define COUNT_UNKNOWN_CYCLES(x) COUNT_CYCLES(x)
