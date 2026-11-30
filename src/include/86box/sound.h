@@ -89,6 +89,7 @@ extern void *          sound_source_add_stream(uint8_t stream,
                                                void (*get_buffer)(int32_t *buffer, uint16_t len, void *priv),
                                                void *priv);
 extern const int *     sound_source_get_pos_ptr(void *src);
+extern double          sound_source_get_phase(void *src);
 extern void            sound_source_set_rate(void *src, double rate);
 extern void            sound_source_set_rate_by_clock(const int *clock, double rate);
 extern int             sound_source_get_rate(void *src);
@@ -427,6 +428,13 @@ extern const device_t opti_82c931_device;
 
 /* PC Speaker */
 extern const device_t speaker_device;
+extern const device_t speaker_pc98_device;
+
+/* PC-98 C-BUS sound boards. */
+extern const device_t pc98_26k_device;
+extern const device_t pc98_86_device;
+extern const device_t pc98_speakboard_device;
+extern const device_t pc98_sparkboard_device;
 
 /* PC-98 C-BUS sound boards. */
 extern const device_t pc98_26k_device;

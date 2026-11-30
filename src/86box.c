@@ -45,6 +45,7 @@
 #endif
 
 #define HAVE_STDARG_H
+#define PCLOG_IMPLEMENTATION
 #include <86box/86box.h>
 #include <86box/config.h>
 #include <86box/mem.h>
@@ -115,7 +116,7 @@
 #else
 #    define AUTOMATION_ACTIVE 0
 #endif
-#include <86box/machine_status.h>
+#include <86box/indicator.h>
 #include <86box/acpi.h>
 #include <86box/nv/vid_nv_rivatimer.h>
 #include <86box/vfio.h>
@@ -1773,7 +1774,7 @@ pc_init_modules(void)
 
     video_reset_close();
 
-    machine_status_init();
+    indicator_init();
 
     serial_set_next_inst(0);
 

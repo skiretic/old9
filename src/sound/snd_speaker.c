@@ -33,6 +33,11 @@ typedef struct speaker_t {
 
     uint8_t mode;
     double  count;
+    uint8_t pin_driven;
+    uint8_t pin_enabled;
+    uint8_t pin_output;
+    double  pin_phase; /* Where in the open sample the pins were last seen. */
+    double  pin_high;  /* Time the speaker was on in it, in sample periods. */
 
     void      *source;
     const int *clock;
@@ -50,9 +55,59 @@ speaker_set_count(const uint8_t new_m, const int new_count)
 }
 
 void
+speaker_set_pc98_state(int enabled, int output)
+{
+    if (speaker != NULL && speaker->pin_driven) {
+        /* Preserve the old pin levels up to this emulated instant. */
+        speaker_update();
+        speaker->pin_enabled = !!enabled;
+        speaker->pin_output  = !!output;
+    }
+}
+
+/*
+ * PC-98: the speaker is a one-bit output, PIT OUT1 gated by /BUZ. Software
+ * plays samples by pulse-width modulating it, reprogramming counter 1 in
+ * mode 0 for every sample (Lemmings does so at about 24.6 kHz), which is
+ * close to the output rate. Sampling the pin once per output sample aliases
+ * that carrier into noise, so average the pin over each sample period
+ * instead, as the speaker cone and its filter on the real board would.
+ */
+static void
+speaker_update_pc98(speaker_t *dev)
+{
+    const int    clk   = SOUND_CLOCK(dev->clock, music_pos_global);
+    const double phase = (dev->clock != NULL) ? sound_source_get_phase(dev->source) : 0.0;
+    const double level = (dev->pin_enabled && dev->pin_output) ? 1.0 : 0.0;
+
+    if (dev->pos >= clk) {
+        /* Still in the same sample period. */
+        if (phase > dev->pin_phase) {
+            dev->pin_high += level * (phase - dev->pin_phase);
+            dev->pin_phase = phase;
+        }
+        return;
+    }
+
+    /* Close the open sample, then fill any whole periods since. */
+    dev->pin_high += level * (1.0 - dev->pin_phase);
+    if (dev->pin_high > 1.0)
+        dev->pin_high = 1.0;
+    dev->buffer[dev->pos++] = (int32_t) (dev->pin_high * 5120.0);
+
+    for (; dev->pos < clk; dev->pos++)
+        dev->buffer[dev->pos] = (int32_t) (level * 5120.0);
+
+    dev->pin_high  = level * phase;
+    dev->pin_phase = phase;
+}
+
+void
 speaker_update(void)
 {
-    if (speaker != NULL) {
+    if ((speaker != NULL) && speaker->pin_driven)
+        speaker_update_pc98(speaker);
+    else if (speaker != NULL) {
         double amplitude = ((speaker->count / 256.0) * 10240.0) - 5120.0;
 
         if (amplitude > 5120.0)
@@ -130,6 +185,9 @@ speaker_init(const device_t *info)
 {
     speaker_t *dev     = (speaker_t *) calloc(1, sizeof(speaker_t));
 
+    if (dev == NULL)
+        return NULL;
+
     dev->source = sound_source_add_stream(I_MUSIC, speaker_get_buffer, dev);
     dev->clock  = sound_source_get_pos_ptr(dev->source);
 
@@ -139,6 +197,7 @@ speaker_init(const device_t *info)
     was_speaker_enable = 0;
 
     dev->count         = 65535.0;
+    dev->pin_driven    = !!info->local;
 
     speaker            = dev;
 
@@ -150,6 +209,20 @@ const device_t speaker_device = {
     .internal_name = "speaker",
     .flags         = 0,
     .local         = 0,
+    .init          = speaker_init,
+    .close         = speaker_close,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+const device_t speaker_pc98_device = {
+    .name          = "NEC PC-98 System Speaker",
+    .internal_name = "speaker_pc98",
+    .flags         = 0,
+    .local         = 1,
     .init          = speaker_init,
     .close         = speaker_close,
     .reset         = NULL,

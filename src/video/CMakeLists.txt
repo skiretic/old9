@@ -99,6 +99,10 @@ add_library(vid OBJECT
     # PGC / IM1024 / WY700 high-resolution
     vid_pgc.c
     vid_im1024.c
+    # NEC PC-9801 dual GDC / GRCG / EGC
+    vid_upd7220.c
+    vid_pc98_core.c
+    vid_pc98.c
     vid_wy700.c
 
     # EGA
@@ -187,6 +191,10 @@ add_library(vid OBJECT
     # S3 Graphics
     vid_s3.c 
     vid_s3_virge.c
+    vid_s3_savage.c
+    vid_s3_savage_engine.c
+    vid_s3_savage_3d.c
+    vid_s3_savage_legacy.c
 
     # Weitek
     vid_p9100.c
